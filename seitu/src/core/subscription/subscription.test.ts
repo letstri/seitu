@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { createSubscription } from './index'
+import { createReadableSubscription, createSubscription } from './index'
 
 describe('createSubscription', () => {
   it('notifies subscribers when notify is called', () => {
@@ -159,5 +159,29 @@ describe('createSubscription immediate', () => {
 
     expect(sub.size).toBe(0)
     expect(cleanup).toHaveBeenCalledOnce()
+  })
+})
+
+describe('createReadableSubscription', () => {
+  it("passes get() to subscribe callbacks, but not to '~'.subscribe", () => {
+    const { subscribe, notify } = createSubscription()
+    const get = vi.fn(() => 1)
+    const readable = createReadableSubscription(get, subscribe, notify)
+
+    const signal = vi.fn()
+    const unsubscribe = readable['~'].subscribe!(signal)
+    notify()
+    expect(signal).toHaveBeenCalledWith()
+    expect(get).not.toHaveBeenCalled()
+
+    const listener = vi.fn()
+    readable.subscribe(listener)
+    notify()
+    expect(listener).toHaveBeenCalledWith(1)
+    expect(get).toHaveBeenCalledOnce()
+
+    unsubscribe()
+    notify()
+    expect(signal).toHaveBeenCalledTimes(2)
   })
 })

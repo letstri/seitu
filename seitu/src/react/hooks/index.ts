@@ -3,6 +3,7 @@ import * as React from 'react'
 
 import type { Readable, Subscribable } from '../../core'
 import { isSourceFactory } from '../../internal/resolve-source'
+import { subscribeSignal } from '../../internal/subscribe-signal'
 
 export interface UseSubscriptionOptions<
   S extends Subscribable<any> & Readable<any>,
@@ -181,8 +182,7 @@ export function useSubscription<
   }, [subscription, selector, isEqual])
 
   const subscribe = React.useCallback(
-    (onStoreChange: () => void) =>
-      subscription.subscribe(() => onStoreChange()),
+    (onStoreChange: () => void) => subscribeSignal(subscription, onStoreChange),
     [subscription]
   )
 

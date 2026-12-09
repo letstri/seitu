@@ -115,6 +115,7 @@
     "prepublishOnly": "run-s check-types test build scripts:copy-readme",
     "build": "tsdown",
     "test": "vitest run",
+    "bench": "vitest bench --run",
     "check-types": "tsc",
     "scripts:copy-readme": "cp ../README.md README.md"
   },

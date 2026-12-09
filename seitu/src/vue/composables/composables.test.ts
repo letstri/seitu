@@ -15,7 +15,10 @@ import * as z from 'zod'
 
 import { createDebouncedFn } from '../../core/debounced-fn'
 import { createStore } from '../../core/store'
-import { createReadableSubscription } from '../../core/subscription'
+import {
+  createReadableSubscription,
+  createSubscription,
+} from '../../core/subscription'
 import { createThrottledFn } from '../../core/throttled-fn'
 import { createWebStorage } from '../../web/web-storage'
 import type { WebStorageValue } from '../../web/web-storage-value'
@@ -757,5 +760,23 @@ describe('useSubscription errors', () => {
     store.set(2)
     await nextTick()
     expect(wrapper.textContent).toBe('2')
+  })
+})
+
+describe('useSubscription reads', () => {
+  it('reads get() once per change', () => {
+    const { subscribe, notify } = createSubscription()
+    let current = 0
+    const get = vi.fn(() => current)
+    const source = createReadableSubscription(get, subscribe, notify)
+    const scope = effectScope()
+    const value = scope.run(() => useSubscription(source))!
+    get.mockClear()
+
+    current = 1
+    notify()
+    expect(value.value).toBe(1)
+    expect(get).toHaveBeenCalledOnce()
+    scope.stop()
   })
 })

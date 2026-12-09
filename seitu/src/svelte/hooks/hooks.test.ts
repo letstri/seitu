@@ -4,6 +4,10 @@ import * as z from 'zod'
 
 import { createDebouncedFn } from '../../core/debounced-fn'
 import { createStore } from '../../core/store'
+import {
+  createReadableSubscription,
+  createSubscription,
+} from '../../core/subscription'
 import { createThrottledFn } from '../../core/throttled-fn'
 import { createWebStorage } from '../../web/web-storage'
 import { createWebStorageValue } from '../../web/web-storage-value'
@@ -280,6 +284,25 @@ describe('useSubscription on the client', () => {
     const seen: string[] = []
     const unsubscribe = useSubscription(sub).subscribe((v) => seen.push(v))
     expect(seen).toEqual(['client'])
+    unsubscribe()
+  })
+})
+
+describe('useSubscription reads', () => {
+  it('reads get() once per change', () => {
+    const { subscribe, notify } = createSubscription()
+    let current = 0
+    const get = vi.fn(() => current)
+    const source = createReadableSubscription(get, subscribe, notify)
+    const readable = useSubscription(source)
+    const values: number[] = []
+    const unsubscribe = readable.subscribe((v) => values.push(v))
+    get.mockClear()
+
+    current = 1
+    notify()
+    expect(values.at(-1)).toBe(1)
+    expect(get).toHaveBeenCalledOnce()
     unsubscribe()
   })
 })

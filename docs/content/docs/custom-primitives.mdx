@@ -9,7 +9,7 @@ Built-in primitives use two public helpers: [`createSubscription`](/docs/core/su
 | Helper | Gives you |
 | --- | --- |
 | `createSubscription({ onFirstSubscribe })` | `subscribe`, `notify` and `size`. `onFirstSubscribe` runs when the first subscriber arrives. The function it returns runs after the last subscriber leaves. |
-| `createReadableSubscription(get, subscribe, notify, getServer?)` | A `Readable & Subscribable` handle. Subscribers receive `get()` each time you call `notify()`. |
+| `createReadableSubscription(get, subscribe, notify, getServer?)` | A `Readable & Subscribable` handle. Subscribers receive `get()` each time you call `notify()`. Bindings subscribe through `'~'.subscribe`, which skips that read, so they call `get()` once per change. |
 
 ## Read-only: listen to the browser
 

@@ -4,6 +4,7 @@ import { readable } from 'svelte/store'
 
 import type { Readable, Subscribable } from '../../core'
 import { isSourceFactory } from '../../internal/resolve-source'
+import { subscribeSignal } from '../../internal/subscribe-signal'
 
 export interface UseSubscriptionOptions<
   S extends Subscribable<any> & Readable<any>,
@@ -166,6 +167,6 @@ export function useSubscription<
     // Re-read: the source may have changed while nobody was subscribed.
     refresh()
 
-    return sub.subscribe(refresh)
+    return subscribeSignal(sub, refresh)
   })
 }

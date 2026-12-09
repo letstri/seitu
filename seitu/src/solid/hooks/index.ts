@@ -12,6 +12,7 @@ import { isServer } from 'solid-js/web'
 
 import type { Readable, Subscribable } from '../../core'
 import { isSourceFactory } from '../../internal/resolve-source'
+import { subscribeSignal } from '../../internal/subscribe-signal'
 
 export interface UseSubscriptionOptions<
   S extends Subscribable<any> & Readable<any>,
@@ -164,7 +165,7 @@ export function useSubscription<
     untrack(() => {
       const update = () => setRaw(() => current.get())
       update()
-      onCleanup(current.subscribe(update))
+      onCleanup(subscribeSignal(current, update))
     })
   })
 

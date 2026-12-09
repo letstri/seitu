@@ -7,6 +7,10 @@ import * as z from 'zod'
 
 import { createDebouncedFn } from '../../core/debounced-fn'
 import { createStore } from '../../core/store'
+import {
+  createReadableSubscription,
+  createSubscription,
+} from '../../core/subscription'
 import { createThrottledFn } from '../../core/throttled-fn'
 import { createMediaQuery } from '../../web/media-query'
 /** @jsxImportSource solid-js */
@@ -542,5 +546,24 @@ describe('useSubscription SSR / hydration', () => {
       container.remove()
       delete g._$HY
     }
+  })
+})
+
+describe('useSubscription reads', () => {
+  it('reads get() once per change', () => {
+    const { subscribe, notify } = createSubscription()
+    let current = 0
+    const get = vi.fn(() => current)
+    const source = createReadableSubscription(get, subscribe, notify)
+    const { result, cleanup: dispose } = renderHook(() =>
+      useSubscription(source)
+    )
+    get.mockClear()
+
+    current = 1
+    notify()
+    expect(result()).toBe(1)
+    expect(get).toHaveBeenCalledOnce()
+    dispose()
   })
 })

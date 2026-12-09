@@ -121,19 +121,18 @@ export function createWebStorage<S extends WebStorageInput>(
   const resolveKey = (key: keyof WebStorageOutput<S>): string =>
     String(options.keyTransform ? options.keyTransform(key as keyof S) : key)
   const storageKeyList = keys.map(resolveKey)
-  const storageKeys = new Set(storageKeyList)
 
   // Ignore this handle's own synthetic events; notify once after the write.
   let isWriting = false
 
   const { subscribe, notify } = createSubscription({
     onFirstSubscribe: () =>
-      listenStorage(
-        options.type,
-        (event) =>
-          !isWriting && (event.key === null || storageKeys.has(event.key)),
-        notify
-      ),
+      // Also fires on `storage.clear()`.
+      listenStorage(options.type, storageKeyList, () => {
+        if (!isWriting) {
+          notify()
+        }
+      }),
   })
 
   // Per-key raw string and validated value, so a change to one key only

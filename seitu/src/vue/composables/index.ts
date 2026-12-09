@@ -18,6 +18,7 @@ import {
 
 import type { Readable, Subscribable } from '../../core'
 import { isSubscribable } from '../../internal/resolve-source'
+import { subscribeSignal } from '../../internal/subscribe-signal'
 
 type Source = Subscribable<any> & Readable<any>
 
@@ -204,7 +205,7 @@ export function useSubscription<S extends Source, R = S['~']['output']>(
       state.value = hydrating
         ? getServerSnapshot(current)
         : select(current.get())
-      onWatcherCleanup(current.subscribe(sync))
+      onWatcherCleanup(subscribeSignal(current, sync))
     },
     { immediate: true }
   )

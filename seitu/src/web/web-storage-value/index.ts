@@ -104,12 +104,8 @@ export function createWebStorageValue(
 
   const { subscribe, notify } = createSubscription({
     onFirstSubscribe: () =>
-      listenStorage(
-        type,
-        // `null` key means `storage.clear()`.
-        (event) => event.key === null || event.key === storageKey,
-        notify
-      ),
+      // Also fires on `storage.clear()`.
+      listenStorage(type, [storageKey], notify),
   })
 
   let cachedRaw: string | null | undefined

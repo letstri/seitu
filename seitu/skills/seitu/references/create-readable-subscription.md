@@ -30,6 +30,7 @@ An object with:
 - `get()` — returns current value
 - `subscribe(cb, opts?)` — subscribes; callback receives `get()` result
 - `~.notify` — internal notify reference
+- `~.subscribe(cb)` — subscribes without reading `get()`; bindings use it and read the value themselves (hand-written handles without it fall back to `subscribe`)
 - `~.output` — type-level output marker
 
 ## Common Mistakes

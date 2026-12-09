@@ -982,7 +982,11 @@ describe('useSubscription concurrent rendering', () => {
 
   it('does not loop or resubscribe with an inline selector', () => {
     const store = createStore({ count: 0 })
-    const subscribe = vi.spyOn(store, 'subscribe')
+    // Bindings subscribe through the value-less `'~'.subscribe`.
+    const subscribe = vi.spyOn(
+      store['~'] as Required<(typeof store)['~']>,
+      'subscribe'
+    )
     let renders = 0
 
     function Inline() {

@@ -11,6 +11,11 @@ export interface Subscribable<V> {
   '~': {
     output: V
     notify: () => void
+    /**
+     * Same as `subscribe`, but the callback gets no value, so no `get()` runs
+     * per subscriber. Bindings use it and read the value themselves.
+     */
+    subscribe?: (callback: () => any) => () => void
   }
 }
 export interface Readable<T> {
@@ -59,6 +64,7 @@ export function createReadableSubscription<T>(
     '~': {
       output: null as unknown as T,
       notify,
+      subscribe,
     },
   }
 }
@@ -97,13 +103,20 @@ export function createSubscription(options?: {
   // Snapshot reused across notifies; rebuilt only after (un)subscribe.
   let snapshot: (() => void)[] | undefined
   let onEmpty: (() => void) | undefined
+  // Bumped on unsubscribe, so `notify` checks membership only after one.
+  let removals = 0
 
   const notify = () => {
     let error: { caught: unknown } | undefined
-
     // Iterate a snapshot so subscribers added during notify are skipped this round.
-    for (const cb of (snapshot ??= [...subscribers])) {
-      if (!subscribers.has(cb)) {
+    const callbacks = (snapshot ??= [...subscribers])
+    const removalsAtStart = removals
+
+    for (let i = 0; i < callbacks.length; i++) {
+      const cb = callbacks[i]!
+
+      // Skip subscribers removed earlier in this round.
+      if (removals !== removalsAtStart && !subscribers.has(cb)) {
         continue
       }
 
@@ -133,6 +146,7 @@ export function createSubscription(options?: {
           return
         }
         snapshot = undefined
+        removals++
 
         if (subscribers.size === 0) {
           onEmpty?.()

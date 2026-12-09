@@ -129,7 +129,11 @@ describe('subscription', () => {
         schemas: { count: z.number(), name: z.string() },
         defaultValues: { count: 3, name: 'seitu' },
       })
-      const subscribe = vi.spyOn(storage, 'subscribe')
+      // Bindings subscribe through the value-less `'~'.subscribe`.
+      const subscribe = vi.spyOn(
+        storage['~'] as Required<(typeof storage)['~']>,
+        'subscribe'
+      )
       const [selector, setSelector] = createSignal<
         (v: { count: number; name: string }) => string | number
       >((v) => v.count)
