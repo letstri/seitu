@@ -1,3 +1,4 @@
+import { requestToPromise } from '../../internal/indexed-db-request'
 import type { IndexedDbTable } from '../indexed-db-table'
 
 type IndexedDbKeyField<Row> = {
@@ -96,7 +97,50 @@ type StoreDefinitions = Record<string, IndexedDbStoreDefinition>
 
 const MAX_UPGRADE_ATTEMPTS = 5
 
+/**
+ * Internal store holding the migration level: the highest `version` whose
+ * `onUpgrade` has run. The IndexedDB version itself also moves when stores or
+ * indexes are added, so it cannot tell whether a migration has run.
+ */
+const META_STORE = '__seitu_meta__'
+const LEVEL_KEY = 'version'
+
 const openLocks = new Map<string, Promise<unknown>>()
+
+// Names whose open is currently blocked by another connection, and the
+// handles waiting to hear about it (so `ready` does not hang).
+const blockedNames = new Set<string>()
+const blockedListeners = new Map<string, Set<() => void>>()
+
+function setBlocked(name: string, blocked: boolean) {
+  if (!blocked) {
+    blockedNames.delete(name)
+    return
+  }
+  blockedNames.add(name)
+  for (const listener of blockedListeners.get(name) ?? []) {
+    listener()
+  }
+}
+
+function whenBlocked(name: string, listener: () => void): () => void {
+  if (blockedNames.has(name)) {
+    listener()
+    return () => {}
+  }
+  let listeners = blockedListeners.get(name)
+  if (!listeners) {
+    listeners = new Set()
+    blockedListeners.set(name, listeners)
+  }
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size === 0 && blockedListeners.get(name) === listeners) {
+      blockedListeners.delete(name)
+    }
+  }
+}
 
 function withOpenLock<T>(name: string, run: () => Promise<T>): Promise<T> {
   const previous = openLocks.get(name) ?? Promise.resolve()
@@ -148,10 +192,19 @@ function ensureStores(
   }
 }
 
-function findMissing(
+/**
+ * Why the open connection is not usable as is: a missing store, index or
+ * meta store, or a migration level below the requested `version`.
+ */
+async function findPending(
   database: IDBDatabase,
-  stores: StoreDefinitions
-): string | undefined {
+  stores: StoreDefinitions,
+  target: number
+): Promise<string | undefined> {
+  if (!database.objectStoreNames.contains(META_STORE)) {
+    return META_STORE
+  }
+
   const indexed: [storeName: string, indexNames: string[]][] = []
 
   for (const [storeName, definition] of Object.entries(stores)) {
@@ -165,13 +218,9 @@ function findMissing(
     }
   }
 
-  if (indexed.length === 0) {
-    return undefined
-  }
-
-  // One transaction covers every store that declares indexes.
+  // One transaction covers the meta store and every store with indexes.
   const transaction = database.transaction(
-    indexed.map(([storeName]) => storeName),
+    [META_STORE, ...indexed.map(([storeName]) => storeName)],
     'readonly'
   )
   for (const [storeName, indexNames] of indexed) {
@@ -182,7 +231,13 @@ function findMissing(
       }
     }
   }
-  return undefined
+
+  const level = await requestToPromise(
+    transaction.objectStore(META_STORE).get(LEVEL_KEY)
+  )
+  return typeof level === 'number' && level >= target
+    ? undefined
+    : `version ${target}`
 }
 
 function migrateStore(
@@ -220,6 +275,9 @@ interface OpenOptions {
   onUpgrade?: (context: IndexedDbUpgradeContext) => void
 }
 
+/** The migration level `version` asks for; unset means 1. */
+const targetLevel = (options: OpenOptions) => options.version ?? 1
+
 function openRequest(
   options: OpenOptions,
   version: number | undefined,
@@ -227,27 +285,68 @@ function openRequest(
 ): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(options.name, version)
+    let upgradeError: { caught: unknown } | undefined
 
     request.onupgradeneeded = (event) => {
       const database = request.result
       const transaction = request.transaction!
       ensureStores(database, transaction, options.stores)
-      options.onUpgrade?.({
-        database,
-        transaction,
-        oldVersion: event.oldVersion,
-        newVersion: event.newVersion,
-        migrate: (storeName, rewrite) =>
-          migrateStore(transaction, storeName, rewrite, label),
-      })
+
+      // Runs `onUpgrade` only when `version` is above the recorded level,
+      // then records the new level, all inside this versionchange transaction.
+      const applyLevel = (level: number) => {
+        const target = targetLevel(options)
+        if (target > level && options.onUpgrade) {
+          try {
+            options.onUpgrade({
+              database,
+              transaction,
+              oldVersion: level,
+              newVersion: target,
+              migrate: (storeName, rewrite) =>
+                migrateStore(transaction, storeName, rewrite, label),
+            })
+          } catch (caught) {
+            upgradeError = { caught }
+            transaction.abort()
+            return
+          }
+        }
+        transaction
+          .objectStore(META_STORE)
+          .put(Math.max(level, target), LEVEL_KEY)
+      }
+
+      if (database.objectStoreNames.contains(META_STORE)) {
+        const levelRequest = transaction.objectStore(META_STORE).get(LEVEL_KEY)
+        levelRequest.onsuccess = () =>
+          applyLevel(
+            typeof levelRequest.result === 'number'
+              ? levelRequest.result
+              : event.oldVersion
+          )
+      } else {
+        database.createObjectStore(META_STORE)
+        // 0 for a new database. A database created before the level was
+        // recorded starts at its IndexedDB version: that is the `oldVersion`
+        // its `onUpgrade` saw, so no migration that already ran runs again.
+        applyLevel(event.oldVersion)
+      }
     }
     request.onblocked = () => {
       console.warn(
-        `[${label}] Upgrade is blocked by another open connection. Waiting for it to close.`
+        `[${label}] Upgrade is blocked by another open connection. Waiting for it to close; \`ready\` resolves now, reads and writes wait.`
       )
+      setBlocked(options.name, true)
     }
-    request.onsuccess = () => resolve(request.result)
-    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      setBlocked(options.name, false)
+      resolve(request.result)
+    }
+    request.onerror = () => {
+      setBlocked(options.name, false)
+      reject(upgradeError ? upgradeError.caught : request.error)
+    }
   })
 }
 
@@ -272,12 +371,24 @@ async function openDatabase(
       throw error
     }
 
-    const missing = findMissing(database, options.stores)
-    if (!missing) {
+    let pending: string | undefined
+    try {
+      pending = await findPending(
+        database,
+        options.stores,
+        targetLevel(options)
+      )
+    } catch (error) {
+      database.close()
+      throw error
+    }
+    if (!pending) {
       return database
     }
 
-    version = database.version + 1
+    // Never below `version`, so an older build that still compares the
+    // IndexedDB version does not re-run migrations recorded here.
+    version = Math.max(database.version + 1, options.version ?? 0)
     database.close()
   }
 
@@ -291,26 +402,51 @@ async function openDatabase(
  * (`createIndexedDbStorage` or `createIndexedDbTable`). Missing stores/indexes
  * are created automatically; concurrent opens of the same name are serialized.
  *
- * `version` is a minimum, not a pin: adding a store or an index bumps it on its
- * own, so set it only when existing rows need migrating. Bump it, then rewrite
- * the rows with `migrate` in `onUpgrade`, which runs inside the `versionchange`
- * transaction after the declared stores and indexes are created. Everything
- * there is synchronous — `migrate` queues a cursor walk instead of returning a
- * promise, and `onUpgrade` cannot be `async`.
+ * `version` is your migration level, not the IndexedDB version. Adding a store
+ * or an index needs no `version` change: it bumps the IndexedDB version on its
+ * own. Set `version` only when existing rows need migrating: raise it by one
+ * and rewrite the rows with `migrate` in `onUpgrade`. The level that has run is
+ * recorded in the database (in an internal `__seitu_meta__` store, a reserved
+ * name), and `onUpgrade` runs whenever `version` is above it, with that level
+ * as `oldVersion` (`0` for a new database) and `version` as `newVersion` —
+ * whatever automatic bumps happened in between. It does not run for automatic
+ * bumps alone, nor again once its level is recorded. Never lower `version`.
+ *
+ * `onUpgrade` runs inside the `versionchange` transaction after the declared
+ * stores and indexes are created, and records the new level in that same
+ * transaction. Everything there is synchronous — `migrate` queues a cursor
+ * walk instead of returning a promise, and `onUpgrade` cannot be `async`.
+ *
+ * A database created by seitu 1.4 or earlier has no recorded level; it starts
+ * at its current IndexedDB version, which is the `oldVersion` those releases
+ * passed to `onUpgrade`, so no migration that already had its turn runs again.
+ * The first open adds the meta store with one extra version bump. If automatic
+ * bumps took such a database past your `version`, choose a `version` above the
+ * highest IndexedDB version your users can have for the next migration.
  *
  * `migrate` rewrites fields, not keys: changing the `keyPath` field of a row
  * aborts the upgrade. Indexes are created and filled before `onUpgrade` runs,
  * so a migration cannot clean up rows for a `unique` index added in the same
  * version — add the index in a later version than the cleanup. A failed
- * upgrade rolls back whole and is reported with `console.warn`: `ready` still
- * resolves, but reads and writes then reject, because every access retries the
- * same failing upgrade.
+ * upgrade (including `onUpgrade` throwing) rolls back whole, level included,
+ * and is reported with `console.warn`: `ready` still resolves, but reads and
+ * writes then reject, because every access retries the same failing upgrade.
+ *
+ * An upgrade waits for every other connection to close. Handles from this
+ * library close theirs on `versionchange`; an old tab or a raw connection that
+ * does not keeps the upgrade blocked. Then `ready` resolves with a
+ * `console.warn` so the app can render on default values, while reads, writes
+ * and storage hydration wait and run once the other connection closes. A
+ * connection the browser closes on its own (storage cleared, disk error) is
+ * dropped and reopened on the next access.
  *
  * Every write is one transaction, and only one. A single `put`, `delete`, `set`
  * or `clear` call opens a `readwrite` transaction and queues all of its rows or
  * keys on it, so a batch lands whole or not at all; two calls are two
  * transactions, and none of them spans stores. Reads work the same way: each
- * one is its own `readonly` snapshot.
+ * one is its own `readonly` snapshot. A row or key the browser rejects while
+ * queuing (an invalid key, a value that cannot be cloned) aborts the whole
+ * transaction.
  *
  * @example Vanilla
  * ```ts twoslash title="db.ts"
@@ -403,6 +539,9 @@ export function createIndexedDb<const Stores extends IndexedDbStores>(
 ): IndexedDb<Stores> {
   const label = `createIndexedDb:${options.name}`
   const isSupported = typeof indexedDB !== 'undefined'
+  if (Object.hasOwn(options.stores, META_STORE)) {
+    throw new Error(`[${label}] "${META_STORE}" is a reserved store name.`)
+  }
   const openOptions: OpenOptions = {
     name: options.name,
     version: options.version,
@@ -429,12 +568,18 @@ export function createIndexedDb<const Stores extends IndexedDbStores>(
         openDatabase(openOptions, label)
       )
         .then((database) => {
-          database.onversionchange = () => {
-            database.close()
+          // Drop the cached connection so the next access reopens.
+          const reset = () => {
             if (databasePromise === promise) {
               databasePromise = undefined
             }
           }
+          database.onversionchange = () => {
+            database.close()
+            reset()
+          }
+          // The browser closed it (storage cleared, disk error, …).
+          database.onclose = reset
           return database
         })
         .catch((error) => {
@@ -463,18 +608,27 @@ export function createIndexedDb<const Stores extends IndexedDbStores>(
   const handles = {} as IndexedDbStoreHandles<Stores>
 
   const ready: Promise<void> = isSupported
-    ? getDatabase()
-        .then(() =>
-          Promise.all(
-            Object.values(handles).map((handle) => handle.hydrate?.())
+    ? new Promise((resolve) => {
+        // A blocked upgrade can wait indefinitely for another tab; settle
+        // `ready` then and let reads, writes and hydration wait on their own.
+        const stopWaiting = whenBlocked(options.name, resolve)
+        getDatabase()
+          .then(() =>
+            Promise.all(
+              Object.values(handles).map((handle) => handle.hydrate?.())
+            )
           )
-        )
-        .then(
-          () => {},
-          (error) => {
-            console.warn(`[${label}] Failed to open IndexedDB.`, error)
-          }
-        )
+          .then(
+            () => {},
+            (error) => {
+              console.warn(`[${label}] Failed to open IndexedDB.`, error)
+            }
+          )
+          .then(() => {
+            stopWaiting()
+            resolve()
+          })
+      })
     : Promise.resolve()
 
   const db: IndexedDb<Stores> = {

@@ -7,8 +7,13 @@ import { createIndexedDbTable } from '../indexed-db-table'
 import type { IndexedDbStoreDefinition } from './index'
 import { createIndexedDb } from './index'
 
+const META_STORE = '__seitu_meta__'
+
+/** Declared stores only; the internal meta store is checked separately. */
 function storeNames(database: IDBDatabase): string[] {
-  return [...database.objectStoreNames].sort()
+  return [...database.objectStoreNames]
+    .filter((name) => name !== META_STORE)
+    .sort()
 }
 
 function indexNames(database: IDBDatabase, storeName: string): string[] {
@@ -315,6 +320,280 @@ describe('createIndexedDb', () => {
       expect.stringContaining('Failed to open IndexedDB'),
       expect.anything()
     )
+    warn.mockRestore()
+  })
+  describe('migration level', () => {
+    const todoSchema = z.object({ id: z.string() }).loose()
+
+    // Opens a raw connection, as a build of seitu before the migration level
+    // was recorded would have left the database: declared stores, no meta.
+    function createLegacy(name: string, version: number, rows: object[]) {
+      return new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open(name, version)
+        request.onupgradeneeded = () => {
+          const store = request.result.createObjectStore('todos', {
+            keyPath: 'id',
+          })
+          for (const row of rows) store.put(row)
+        }
+        request.onsuccess = () => {
+          request.result.close()
+          resolve()
+        }
+        request.onerror = () => reject(request.error)
+      })
+    }
+
+    async function readLevel(database: IDBDatabase) {
+      const request = database
+        .transaction(META_STORE, 'readonly')
+        .objectStore(META_STORE)
+        .get('version')
+      return new Promise((resolve) => {
+        request.onsuccess = () => resolve(request.result)
+      })
+    }
+
+    const release = (
+      options: {
+        version?: number
+        indexes?: Record<string, string>
+        onUpgrade?: Parameters<typeof createIndexedDb>[0]['onUpgrade']
+      } = {}
+    ) =>
+      createIndexedDb({
+        name: 'app',
+        version: options.version,
+        stores: {
+          todos: createIndexedDbTable({
+            keyPath: 'id',
+            indexes: options.indexes,
+            schema: todoSchema,
+          }),
+        },
+        onUpgrade: options.onUpgrade,
+      })
+
+    it('runs onUpgrade from 0 on a fresh install and records the level', async () => {
+      const onUpgrade = vi.fn()
+      const db = release({ version: 2, onUpgrade })
+      const database = await db['~'].getDatabase()
+
+      expect(onUpgrade).toHaveBeenCalledOnce()
+      expect(onUpgrade.mock.calls[0]![0]).toMatchObject({
+        oldVersion: 0,
+        newVersion: 2,
+      })
+      expect(database.version).toBe(2)
+      expect(database.objectStoreNames.contains(META_STORE)).toBe(true)
+      expect(await readLevel(database)).toBe(2)
+    })
+
+    it('runs a user migration after an automatic bump took the IndexedDB version', async () => {
+      // Release 1: no version.
+      const r1 = release()
+      await r1.stores.todos.put({ id: '1' })
+      r1.close()
+
+      // Release 2: a new index bumps the IndexedDB version to 2 on its own.
+      const r2Upgrade = vi.fn()
+      const r2 = release({ indexes: { title: 'title' }, onUpgrade: r2Upgrade })
+      expect((await r2['~'].getDatabase()).version).toBe(2)
+      expect(r2Upgrade).not.toHaveBeenCalled()
+      r2.close()
+
+      // Release 3 follows the docs: version 2 with an `oldVersion < 2` step.
+      const calls: [number, number | null][] = []
+      const r3Options = {
+        version: 2,
+        indexes: { title: 'title' },
+        onUpgrade: ({ oldVersion, newVersion, migrate }) => {
+          calls.push([oldVersion, newVersion])
+          if (oldVersion < 2) {
+            migrate('todos', (row) => ({ ...row, priority: 0 }))
+          }
+        },
+      } satisfies Parameters<typeof release>[0]
+      const r3 = release(r3Options)
+      expect(await r3.stores.todos.getAll()).toEqual([{ id: '1', priority: 0 }])
+      expect(calls).toEqual([[1, 2]])
+      const database = await r3['~'].getDatabase()
+      expect(database.version).toBe(3)
+      expect(await readLevel(database)).toBe(2)
+      r3.close()
+
+      // Opening release 3 again is a no-op.
+      const again = release(r3Options)
+      expect((await again['~'].getDatabase()).version).toBe(3)
+      expect(calls).toEqual([[1, 2]])
+      again.close()
+
+      // A fresh client on release 3 ends up with the same schema and level.
+      vi.stubGlobal('indexedDB', new IDBFactory())
+      const fresh = release(r3Options)
+      const freshDatabase = await fresh['~'].getDatabase()
+      expect(calls).toEqual([
+        [1, 2],
+        [0, 2],
+      ])
+      expect(indexNames(freshDatabase, 'todos')).toEqual(['title'])
+      expect(await readLevel(freshDatabase)).toBe(2)
+    })
+
+    it('does not run structural bumps through onUpgrade', async () => {
+      const first = createIndexedDb({ name: 'app', stores: { a: table() } })
+      await first.ready
+      first.close()
+
+      const onUpgrade = vi.fn()
+      const second = createIndexedDb({
+        name: 'app',
+        stores: { a: table(), b: table() },
+        onUpgrade,
+      })
+      expect((await second['~'].getDatabase()).version).toBe(2)
+      expect(onUpgrade).not.toHaveBeenCalled()
+    })
+
+    it('starts a database created by an older build at its IndexedDB version', async () => {
+      await createLegacy('app', 2, [{ id: '1' }])
+
+      // Same version as before: the `oldVersion < 2` step already had its
+      // chance under the old build, so it must not run again.
+      const onUpgrade = vi.fn(({ oldVersion, migrate }) => {
+        if (oldVersion < 2) {
+          migrate('todos', (row: object) => ({ ...row, migrated: true }))
+        }
+      })
+      const same = release({ version: 2, onUpgrade })
+      expect(await same.stores.todos.getAll()).toEqual([{ id: '1' }])
+      expect(onUpgrade).not.toHaveBeenCalled()
+      const database = await same['~'].getDatabase()
+      expect(database.version).toBe(3) // one bump to add the meta store
+      expect(await readLevel(database)).toBe(2)
+      same.close()
+
+      // From here on the level, not the IndexedDB version, drives onUpgrade.
+      const calls: number[] = []
+      const next = release({
+        version: 3,
+        onUpgrade: ({ oldVersion, migrate }) => {
+          calls.push(oldVersion)
+          if (oldVersion < 3) {
+            migrate('todos', (row) => ({ ...row, priority: 0 }))
+          }
+        },
+      })
+      expect(await next.stores.todos.getAll()).toEqual([
+        { id: '1', priority: 0 },
+      ])
+      expect(calls).toEqual([2])
+      expect(await readLevel(await next['~'].getDatabase())).toBe(3)
+    })
+
+    it('upgrades a database created by an older build below the requested version', async () => {
+      await createLegacy('app', 1, [{ id: '1' }])
+
+      const onUpgrade = vi.fn()
+      const db = release({ version: 2, onUpgrade })
+      const database = await db['~'].getDatabase()
+
+      expect(onUpgrade).toHaveBeenCalledOnce()
+      expect(onUpgrade.mock.calls[0]![0]).toMatchObject({
+        oldVersion: 1,
+        newVersion: 2,
+      })
+      expect(database.version).toBe(2)
+      expect(await readLevel(database)).toBe(2)
+    })
+
+    it('rolls back and keeps the old level when onUpgrade throws', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const seed = release()
+      await seed.ready
+      seed.close()
+
+      const failing = release({
+        version: 2,
+        onUpgrade: () => {
+          throw new Error('boom')
+        },
+      })
+      await failing.ready
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to open IndexedDB'),
+        expect.objectContaining({ message: 'boom' })
+      )
+      failing.close()
+
+      const onUpgrade = vi.fn()
+      const fixed = release({ version: 2, onUpgrade })
+      await fixed.ready
+      expect(onUpgrade.mock.calls[0]![0]).toMatchObject({ oldVersion: 1 })
+      warn.mockRestore()
+    })
+
+    it('reserves the meta store name', () => {
+      expect(() =>
+        createIndexedDb({ name: 'app', stores: { [META_STORE]: table() } })
+      ).toThrow('reserved')
+    })
+  })
+
+  it('reopens after the browser closes the connection', async () => {
+    const db = createIndexedDb({
+      name: 'app',
+      stores: { todos: table({ keyPath: 'id' }) },
+    })
+    const first = await db['~'].getDatabase()
+
+    // A forced close (storage cleared, disk error) fires `close`.
+    first.close()
+    first.onclose?.(new Event('close'))
+
+    await db.stores.todos.put({ id: '1' })
+    expect(await db.stores.todos.getAll()).toEqual([{ id: '1' }])
+    expect(await db['~'].getDatabase()).not.toBe(first)
+  })
+
+  it('resolves ready while an upgrade is blocked and runs queued writes once unblocked', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // A connection that ignores `versionchange`, like an old tab.
+    const holder = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open('app', 1)
+      request.onsuccess = () => resolve(request.result)
+    })
+
+    const db = createIndexedDb({
+      name: 'app',
+      stores: { todos: table({ keyPath: 'id' }) },
+    })
+    const timeout = new Promise((resolve) => setTimeout(resolve, 500, 'hung'))
+    await expect(
+      Promise.race([db.ready.then(() => 'ready'), timeout])
+    ).resolves.toBe('ready')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('blocked'))
+
+    // A handle created while blocked does not hang either.
+    const late = createIndexedDb({
+      name: 'app',
+      stores: { todos: table({ keyPath: 'id' }) },
+    })
+    await expect(
+      Promise.race([late.ready.then(() => 'ready'), timeout])
+    ).resolves.toBe('ready')
+
+    let written = false
+    const put = db.stores.todos.put({ id: '1' }).then(() => {
+      written = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(written).toBe(false)
+
+    holder.close()
+    await put
+    expect(await db.stores.todos.getAll()).toEqual([{ id: '1' }])
+    expect(await late.stores.todos.getAll()).toEqual([{ id: '1' }])
     warn.mockRestore()
   })
 })

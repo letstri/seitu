@@ -5,8 +5,9 @@ import type { ServerReadable, Subscribable } from '../../core'
 import { createReadableSubscription, createSubscription } from '../../core'
 import {
   createBroadcaster,
+  safeNotify,
   requestToPromise,
-  transactionDone,
+  writeTransaction,
 } from '../../internal/indexed-db-request'
 import { validateSchema, validateSync } from '../../internal/validate'
 import type {
@@ -211,12 +212,11 @@ function createTable<S extends StandardSchemaV1<unknown>>(
   }
 
   const write = async (run: (store: IDBObjectStore) => void): Promise<void> => {
-    const database = await db['~'].getDatabase()
-    const transaction = database.transaction(storeName, 'readwrite')
-    run(transaction.objectStore(storeName))
-    await transactionDone(transaction)
-    notify()
+    await writeTransaction(await db['~'].getDatabase(), storeName, run)
+    // Committed: tell other tabs first, so a throwing subscriber here cannot
+    // skip it, and never reject a write that landed.
     broadcast()
+    safeNotify(notify)
   }
 
   const createReader = (
@@ -285,7 +285,7 @@ function createTable<S extends StandardSchemaV1<unknown>>(
 
       if (!deepEqual(cache, next)) {
         cache = next
-        querySubscription.notify()
+        safeNotify(querySubscription.notify)
       }
 
       return cache
@@ -348,6 +348,20 @@ function createTable<S extends StandardSchemaV1<unknown>>(
  * Key paths must name a schema field that can hold a key, and reads are typed
  * from that field. Compound (`['id', 'order']`) and nested (`'meta.slug'`)
  * paths fall back to `IDBValidKey`.
+ *
+ * Rows are validated twice: `put` validates the input and stores the schema's
+ * output (rejecting with `IndexedDbTableValidationError` on failure), and every
+ * read validates the stored row again. A row that fails on read is skipped by
+ * `getAll` and is `undefined` from `get`, unless `onValidationError` returns a
+ * repaired row. So a schema that transforms (`.transform()`, coercion, a
+ * `.default()` that changes the shape) must also accept its own output, or
+ * every row it writes disappears on read.
+ *
+ * A batch `put` or `delete` is one transaction: if any row or key is rejected
+ * (validation, an invalid key, a value that cannot be cloned) nothing in the
+ * batch is written. Subscribers run after the commit; a subscriber that throws
+ * is reported as an uncaught error (`reportError`) and does not reject the
+ * write.
  *
  * @example Vanilla
  * ```ts twoslash title="todos.ts"

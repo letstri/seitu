@@ -75,3 +75,24 @@ describe('createIsOnline', () => {
     })
   })
 })
+
+describe('createIsOnline lifecycle', () => {
+  it('re-attaches listeners after a full unsubscribe', () => {
+    const state = createIsOnline()
+    const first = vi.fn()
+    state.subscribe(first)()
+
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    window.dispatchEvent(new Event('offline'))
+    expect(first).not.toHaveBeenCalled()
+
+    const second = vi.fn()
+    const unsubscribe = state.subscribe(second)
+    window.dispatchEvent(new Event('offline'))
+    expect(second).toHaveBeenCalledOnce()
+    expect(second).toHaveBeenCalledWith(false)
+
+    unsubscribe()
+    vi.restoreAllMocks()
+  })
+})

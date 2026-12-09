@@ -21,7 +21,22 @@ storage.clear()
 storage.subscribe(console.log)
 ```
 
-Cross-tab sync via `StorageEvent` while subscribed.
+While subscribed, writes from other tabs (`storage` events) and from other
+seitu handles in this tab notify; events from the other storage type are
+ignored.
+
+- Each key is stored as JSON and re-validated by its schema on every read. A
+  stored string that is not JSON is validated as is; one that parses as other
+  JSON (e.g. a legacy `12345` read by `z.string()`) falls back to the default.
+- An invalid object value is repaired from its default (valid fields kept)
+  unless `onValidationError` returns a value.
+- `set` writes only the given keys; an `undefined` entry removes its key (the
+  default comes back). A `set` that changes nothing does not notify and keeps
+  the same `get()` object.
+- Blocked storage (sandboxed iframes, disabled site data): reads return
+  `defaultValues`, writes are skipped, one warning. `setItem` errors such as
+  `QuotaExceededError` are thrown after subscribers hear about keys already
+  written.
 
 ## Options
 
@@ -36,7 +51,7 @@ Cross-tab sync via `StorageEvent` while subscribed.
 ## Interface
 
 ```ts
-interface WebStorage<O> extends Subscribable<O>, Readable<O>, Writable<Partial<O>, O>, Clearable {}
+interface WebStorage<O> extends Subscribable<O>, ServerReadable<O>, Writable<Partial<O>, O>, Clearable {}
 ```
 
 ## Patterns
@@ -86,21 +101,44 @@ createWebStorage({ schemas: { count: z.number() }, defaultValues: { count: 0 } }
 
 Only declared keys are typed and validated.
 
-### [MEDIUM] Expecting cross-tab sync automatically
+### [MEDIUM] Expecting updates without a subscriber, or for direct writes
 
 Wrong:
 
 ```ts
-// assumes other tabs trigger subscribe without storage listener
+localStorage.setItem('theme', '"dark"') // same tab: no `storage` event
+const theme = storage.get().theme // reading is fine, but nothing re-renders
 ```
 
 Correct:
 
 ```ts
-storage.subscribe(v => syncUI(v))
+storage.subscribe(v => syncUI(v)) // or useSubscription(storage)
+storage.set({ theme: 'dark' })
 ```
 
-storage event handling depends on implementation; verify subscribe fires on external changes.
+The `storage` listener is attached only while there is a subscriber. Browsers
+fire `storage` events only in *other* tabs, so a raw `localStorage.setItem` in
+this tab notifies nobody; writes through any seitu handle dispatch a
+synthetic event that same-tab handles on that key (and that storage type)
+receive. `sessionStorage` is per tab, so it never syncs across tabs.
+
+### [MEDIUM] Transforming schema
+
+Wrong:
+
+```ts
+schemas: { count: z.string().transform(Number) } // stored output 5 fails on read
+```
+
+Correct:
+
+```ts
+schemas: { count: z.number() }
+```
+
+Stored values are re-validated on every read, so a schema must accept its own
+output.
 
 ## See also
 

@@ -300,4 +300,140 @@ describe('createWebStorage synthetic storage events', () => {
     expect(countValidate).toHaveBeenCalledTimes(2)
     expect(nameValidate).toHaveBeenCalledOnce()
   })
+
+  describe('edge cases', () => {
+    const create = () =>
+      createWebStorage({
+        type: 'localStorage',
+        schemas: { a: z.number(), b: z.string().optional() },
+        defaultValues: { a: 0, b: 'fallback' },
+      })
+
+    it('an undefined entry removes its key', () => {
+      const storage = create()
+      storage.set({ a: 1, b: 'x' })
+      storage.set({ b: undefined })
+
+      expect(window.localStorage.getItem('b')).toBeNull()
+      expect(storage.get()).toEqual({ a: 1, b: 'fallback' })
+    })
+
+    it('a set that changes nothing keeps the output and does not notify', () => {
+      const storage = create()
+      storage.set({ a: 1 })
+      const first = storage.get()
+      const callback = vi.fn()
+      storage.subscribe(callback)
+
+      storage.set({ a: 1 })
+      expect(callback).not.toHaveBeenCalled()
+      expect(storage.get()).toBe(first)
+    })
+
+    it('notifies about keys written before setItem throws', () => {
+      const storage = create()
+      const callback = vi.fn()
+      storage.subscribe(callback)
+      const real = window.localStorage
+      const fake = new Proxy(real, {
+        get(target, prop) {
+          if (prop === 'setItem') {
+            return (key: string, value: string) => {
+              if (key === 'b') {
+                throw new DOMException('full', 'QuotaExceededError')
+              }
+              target.setItem(key, value)
+            }
+          }
+          const result = Reflect.get(target, prop)
+          return typeof result === 'function' ? result.bind(target) : result
+        },
+      })
+      const spy = vi.spyOn(window, 'localStorage', 'get').mockReturnValue(fake)
+
+      try {
+        expect(() => storage.set({ a: 5, b: 'big' })).toThrow('full')
+        expect(callback).toHaveBeenCalledOnce()
+        expect(storage.get()).toEqual({ a: 5, b: 'fallback' })
+      } finally {
+        spy.mockRestore()
+      }
+    })
+
+    it('ignores storage events from sessionStorage', () => {
+      const storage = create()
+      const callback = vi.fn()
+      storage.subscribe(callback)
+
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: 'a',
+          newValue: '1',
+          storageArea: window.sessionStorage,
+        })
+      )
+      expect(callback).not.toHaveBeenCalled()
+
+      window.dispatchEvent(
+        new StorageEvent('storage', {
+          key: null,
+          storageArea: window.localStorage,
+        })
+      )
+      expect(callback).toHaveBeenCalledOnce()
+    })
+
+    it('falls back to defaultValues and skips writes when storage is blocked', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const spy = vi
+        .spyOn(window, 'localStorage', 'get')
+        .mockImplementation(() => {
+          throw new DOMException('denied', 'SecurityError')
+        })
+
+      try {
+        const storage = create()
+        expect(storage.get()).toEqual({ a: 0, b: 'fallback' })
+        expect(() => storage.set({ a: 1 })).not.toThrow()
+        expect(() => storage.clear()).not.toThrow()
+        expect(warn).toHaveBeenCalledOnce()
+      } finally {
+        spy.mockRestore()
+        warn.mockRestore()
+      }
+    })
+
+    it('repairs an invalid object value from its default', () => {
+      window.localStorage.setItem(
+        'prefs',
+        JSON.stringify({ theme: 'dark', size: 'huge' })
+      )
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const storage = createWebStorage({
+        type: 'localStorage',
+        schemas: {
+          prefs: z.object({ theme: z.string(), size: z.number() }),
+        },
+        defaultValues: { prefs: { theme: 'light', size: 1 } },
+      })
+
+      expect(storage.get()).toEqual({ prefs: { theme: 'dark', size: 1 } })
+      warn.mockRestore()
+    })
+
+    it('rethrows a validation error on every read', () => {
+      window.localStorage.setItem('a', 'x')
+      const storage = createWebStorage({
+        type: 'localStorage',
+        schemas: { a: z.number() },
+        defaultValues: { a: 0 },
+        onValidationError: () => {
+          throw new Error('boom')
+        },
+      })
+
+      expect(() => storage.get()).toThrow('boom')
+      expect(() => storage.get()).toThrow('boom')
+    })
+  })
 })

@@ -13,6 +13,52 @@ export function transactionDone(transaction: IDBTransaction): Promise<void> {
   })
 }
 
+/**
+ * Opens a `readwrite` transaction on one store and queues `run` on it. A
+ * synchronous throw from `run` (`DataError`, `DataCloneError`, …) aborts the
+ * transaction, so requests queued before the throw never commit.
+ */
+export async function writeTransaction(
+  database: IDBDatabase,
+  storeName: string,
+  run: (store: IDBObjectStore) => void
+): Promise<void> {
+  const transaction = database.transaction(storeName, 'readwrite')
+  const done = transactionDone(transaction)
+  try {
+    run(transaction.objectStore(storeName))
+  } catch (error) {
+    // The abort rejects `done`; the original error is the one to report.
+    done.catch(() => {})
+    try {
+      transaction.abort()
+    } catch {
+      // Already finished or aborted.
+    }
+    throw error
+  }
+  await done
+}
+
+/**
+ * Runs `notify` after an async write. A throwing subscriber is reported the
+ * way an uncaught error would be (`reportError`, or a rethrow in a microtask)
+ * instead of rejecting a write that already committed.
+ */
+export function safeNotify(notify: () => void): void {
+  try {
+    notify()
+  } catch (error) {
+    if (typeof reportError === 'function') {
+      reportError(error)
+    } else {
+      queueMicrotask(() => {
+        throw error
+      })
+    }
+  }
+}
+
 export function createBroadcaster(channelName: string): {
   broadcast: () => void
   listen: (onMessage: () => void) => (() => void) | undefined

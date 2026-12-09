@@ -32,8 +32,14 @@ interface ElementSizeValue {
 }
 ```
 
-Sizes ignore CSS transforms, like `ResizeObserver`. A null element and the
-server snapshot return `{ width: 0, height: 0 }`.
+Sizes ignore CSS transforms, like `ResizeObserver`. A null element, a hidden
+(`display: none`) or inline element, and the server snapshot return
+`{ width: 0, height: 0 }`. A real `0px` box still counts its padding and border.
+
+While subscribed, `get()` returns the last `ResizeObserver` measurement
+(`borderBoxSize` or `contentRect`, matching `box`). Unsubscribed reads measure
+from computed style, which includes the scrollbar in the content box. Non-root
+SVG elements are measured with `getBBox()`.
 
 ## React usage (callback ref)
 

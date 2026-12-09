@@ -155,3 +155,110 @@ describe('createMediaQuery typing and server snapshot', () => {
     window.matchMedia = originalMatchMedia
   })
 })
+
+describe('createMediaQuery environments and lifecycle', () => {
+  it('does not throw at creation when matchMedia is missing', () => {
+    const originalMatchMedia = window.matchMedia
+    // @ts-expect-error simulate jsdom, which has no matchMedia
+    delete window.matchMedia
+
+    try {
+      const mq = createMediaQuery({
+        query: '(min-width: 768px)',
+        defaultMatches: true,
+      })
+      expect(mq.get()).toBe(true)
+      const unsubscribe = mq.subscribe(() => {})
+      expect(unsubscribe).not.toThrow()
+
+      // Created lazily: once matchMedia exists, reads use it.
+      window.matchMedia = vi.fn().mockReturnValue({
+        matches: false,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })
+      expect(mq.get()).toBe(false)
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('does not call matchMedia until the handle is read', () => {
+    const matchMedia = vi.fn().mockReturnValue({ matches: true })
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = matchMedia
+
+    try {
+      const mq = createMediaQuery({ query: '(min-width: 768px)' })
+      expect(matchMedia).not.toHaveBeenCalled()
+      mq.get()
+      mq.get()
+      expect(matchMedia).toHaveBeenCalledOnce()
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('falls back to addListener/removeListener (Safari < 14)', () => {
+    let listener: (() => void) | undefined
+    const mql = {
+      matches: false,
+      addListener: vi.fn((cb: () => void) => {
+        listener = cb
+      }),
+      removeListener: vi.fn(),
+    }
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockReturnValue(mql)
+
+    try {
+      const mq = createMediaQuery({ query: '(min-width: 768px)' })
+      const callback = vi.fn()
+      const unsubscribe = mq.subscribe(callback)
+      expect(mql.addListener).toHaveBeenCalledOnce()
+
+      mql.matches = true
+      listener?.()
+      expect(callback).toHaveBeenCalledWith(true)
+
+      unsubscribe()
+      expect(mql.removeListener).toHaveBeenCalledWith(listener)
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('removes the same listener it added and re-subscribes', () => {
+    const mql = {
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = vi.fn().mockReturnValue(mql)
+
+    try {
+      const mq = createMediaQuery({ query: '(min-width: 768px)' })
+      mq.subscribe(() => {})()
+      expect(mql.removeEventListener).toHaveBeenCalledWith(
+        'change',
+        mql.addEventListener.mock.calls[0][1]
+      )
+
+      const callback = vi.fn()
+      const unsubscribe = mq.subscribe(callback)
+      expect(mql.addEventListener).toHaveBeenCalledTimes(2)
+      mql.matches = true
+      mql.addEventListener.mock.calls[1][1]()
+      expect(callback).toHaveBeenCalledWith(true)
+
+      unsubscribe()
+      expect(mql.removeEventListener).toHaveBeenLastCalledWith(
+        'change',
+        mql.addEventListener.mock.calls[1][1]
+      )
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+})

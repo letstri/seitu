@@ -446,3 +446,166 @@ describe('createScrollState resize and null element', () => {
     expect(scroll.get()).toBe(moved)
   })
 })
+
+describe('createScrollState edge normalization', () => {
+  it('treats a sub-pixel remainder as reached on every edge', () => {
+    const el = createMockElement({
+      scrollHeight: 2000,
+      clientHeight: 765,
+      scrollWidth: 2000,
+      clientWidth: 765,
+    })
+    setScrollPosition(el, { scrollTop: 1234.5454, scrollLeft: 0.4 })
+
+    const state = createScrollState({ element: el }).get()
+    expect(state.bottom).toEqual({ reached: true, remaining: 0 })
+    expect(state.left).toEqual({ reached: true, remaining: 0 })
+    expect(state.top).toEqual({ reached: false, remaining: 1234.5454 })
+    expect(state.right.reached).toBe(false)
+    expect(state.right.remaining).toBeCloseTo(1234.6)
+  })
+
+  it('clamps overscroll (rubber-banding) into the scroll range', () => {
+    const el = createMockElement({ scrollHeight: 500, clientHeight: 200 })
+    const scroll = createScrollState({ element: el, direction: 'vertical' })
+
+    setScrollPosition(el, { scrollTop: -40 })
+    expect(scroll.get().top).toEqual({ reached: true, remaining: 0 })
+    expect(scroll.get().bottom).toEqual({ reached: false, remaining: 300 })
+
+    setScrollPosition(el, { scrollTop: 340 })
+    expect(scroll.get().top).toEqual({ reached: false, remaining: 300 })
+    expect(scroll.get().bottom).toEqual({ reached: true, remaining: 0 })
+  })
+
+  it('maps RTL scroll offsets to physical edges', () => {
+    const el = createMockElement({ scrollWidth: 500, clientWidth: 200 })
+    ;(el as HTMLElement).style.direction = 'rtl'
+    document.body.append(el)
+    const scroll = createScrollState({ element: el, direction: 'horizontal' })
+
+    // Start of an RTL scroller is its right edge.
+    expect(scroll.get().right).toEqual({ reached: true, remaining: 0 })
+    expect(scroll.get().left).toEqual({ reached: false, remaining: 300 })
+
+    setScrollPosition(el, { scrollLeft: -100 })
+    expect(scroll.get().right).toEqual({ reached: false, remaining: 100 })
+    expect(scroll.get().left).toEqual({ reached: false, remaining: 200 })
+
+    setScrollPosition(el, { scrollLeft: -300 })
+    expect(scroll.get().right).toEqual({ reached: false, remaining: 300 })
+    expect(scroll.get().left).toEqual({ reached: true, remaining: 0 })
+
+    // Overscroll past the left edge stays clamped.
+    setScrollPosition(el, { scrollLeft: -330 })
+    expect(scroll.get().left).toEqual({ reached: true, remaining: 0 })
+    expect(scroll.get().right).toEqual({ reached: false, remaining: 300 })
+    el.remove()
+  })
+
+  it('keeps LTR mapping at scrollLeft 0', () => {
+    const el = createMockElement({ scrollWidth: 500, clientWidth: 200 })
+    const state = createScrollState({
+      element: el,
+      direction: 'horizontal',
+    }).get()
+    expect(state.left).toEqual({ reached: true, remaining: 0 })
+    expect(state.right).toEqual({ reached: false, remaining: 300 })
+  })
+})
+
+describe('createScrollState viewport and lifecycle', () => {
+  const scrollProps = [
+    'scrollTop',
+    'scrollLeft',
+    'scrollHeight',
+    'scrollWidth',
+    'clientHeight',
+    'clientWidth',
+  ] as const
+
+  function mockRoot(root: Element) {
+    const values = {
+      scrollTop: 0,
+      scrollLeft: 0,
+      scrollHeight: 3000,
+      scrollWidth: 800,
+      clientHeight: 600,
+      clientWidth: 800,
+    }
+    for (const key of scrollProps) {
+      Object.defineProperty(root, key, {
+        value: values[key],
+        writable: true,
+        configurable: true,
+      })
+    }
+    return () => {
+      for (const key of scrollProps) {
+        delete (root as unknown as Record<string, unknown>)[key]
+      }
+    }
+  }
+
+  it('listens on window for the document scroller', () => {
+    const root = document.documentElement
+    const restore = mockRoot(root)
+
+    try {
+      const scroll = createScrollState({ element: root, direction: 'vertical' })
+      const callback = vi.fn()
+      const unsubscribe = scroll.subscribe(callback)
+
+      setScrollPosition(root, { scrollTop: 2400 })
+      window.dispatchEvent(new Event('scroll'))
+      expect(callback).toHaveBeenCalledOnce()
+      expect(callback).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          bottom: { reached: true, remaining: 0 },
+        })
+      )
+
+      window.dispatchEvent(new Event('resize'))
+      expect(callback).toHaveBeenCalledTimes(2)
+
+      unsubscribe()
+      window.dispatchEvent(new Event('scroll'))
+      window.dispatchEvent(new Event('resize'))
+      expect(callback).toHaveBeenCalledTimes(2)
+    } finally {
+      restore()
+    }
+  })
+
+  it('treats document.body and document.scrollingElement as the viewport', () => {
+    for (const element of [document.body, document.scrollingElement]) {
+      const scroll = createScrollState({ element })
+      const callback = vi.fn()
+      const unsubscribe = scroll.subscribe(callback)
+
+      window.dispatchEvent(new Event('scroll'))
+      expect(callback).toHaveBeenCalledOnce()
+      unsubscribe()
+    }
+  })
+
+  it('re-attaches listeners after a full unsubscribe', () => {
+    const el = createMockElement()
+    const scroll = createScrollState({ element: el })
+
+    const first = vi.fn()
+    scroll.subscribe(first)()
+    el.dispatchEvent(new Event('scroll'))
+    expect(first).not.toHaveBeenCalled()
+
+    const second = vi.fn()
+    const unsubscribe = scroll.subscribe(second)
+    setScrollPosition(el, { scrollTop: 100 })
+    el.dispatchEvent(new Event('scroll'))
+    expect(second).toHaveBeenCalledOnce()
+    expect(second).toHaveBeenCalledWith(
+      expect.objectContaining({ top: { reached: false, remaining: 100 } })
+    )
+    unsubscribe()
+  })
+})

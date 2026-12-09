@@ -7,6 +7,19 @@ description: "Reactive handle for one localStorage/sessionStorage key."
 On the server,
 `get()` and the SSR snapshot are `defaultValue`.
 
+Values are stored as JSON and re-validated by `schema` on every read, so a
+schema that transforms must also accept its own output (or avoid
+transforms). A stored string that is not JSON is validated as is; one that
+parses as other JSON (e.g. a legacy `12345` read by `z.string()`) fails
+validation and falls back to `defaultValue`. `set(undefined)` removes the
+key, so `get()` returns `defaultValue`.
+
+While subscribed, writes from other tabs (`storage` events) and from other
+handles in this tab notify; events from the other storage type are ignored.
+If the browser blocks storage (sandboxed iframes, disabled site data),
+reads return `defaultValue` and writes are skipped, with one warning.
+Errors thrown by `setItem` (e.g. `QuotaExceededError`) propagate.
+
 ### Vanilla
 
 ```ts twoslash title="session-storage.ts"

@@ -3,30 +3,78 @@ title: IndexedDB
 description: "Opens one IndexedDB connection and builds a handle for each store definition (createIndexedDbStorage or createIndexedDbTable)."
 ---
 
+## Constants
+
+<dl>
+<dt><a href="#META_STORE">META_STORE</a></dt>
+<dd><p>Internal store holding the migration level: the highest <code>version</code> whose
+<code>onUpgrade</code> has run. The IndexedDB version itself also moves when stores or
+indexes are added, so it cannot tell whether a migration has run.</p>
+</dd>
+</dl>
+
+## META\_STORE
+Internal store holding the migration level: the highest `version` whose
+`onUpgrade` has run. The IndexedDB version itself also moves when stores or
+indexes are added, so it cannot tell whether a migration has run.
+
+## findPending()
+Why the open connection is not usable as is: a missing store, index or
+meta store, or a migration level below the requested `version`.
+
+## targetLevel()
+The migration level `version` asks for; unset means 1.
+
 ## createIndexedDb()
-Missing stores/indexes
+Opens one IndexedDB connection and builds a handle for each store definition
+(`createIndexedDbStorage` or `createIndexedDbTable`). Missing stores/indexes
 are created automatically; concurrent opens of the same name are serialized.
 
-`version` is a minimum, not a pin: adding a store or an index bumps it on its
-own, so set it only when existing rows need migrating. Bump it, then rewrite
-the rows with `migrate` in `onUpgrade`, which runs inside the `versionchange`
-transaction after the declared stores and indexes are created. Everything
-there is synchronous — `migrate` queues a cursor walk instead of returning a
-promise, and `onUpgrade` cannot be `async`.
+`version` is your migration level, not the IndexedDB version. Adding a store
+or an index needs no `version` change: it bumps the IndexedDB version on its
+own. Set `version` only when existing rows need migrating: raise it by one
+and rewrite the rows with `migrate` in `onUpgrade`. The level that has run is
+recorded in the database (in an internal `__seitu_meta__` store, a reserved
+name), and `onUpgrade` runs whenever `version` is above it, with that level
+as `oldVersion` (`0` for a new database) and `version` as `newVersion` —
+whatever automatic bumps happened in between. It does not run for automatic
+bumps alone, nor again once its level is recorded. Never lower `version`.
+
+`onUpgrade` runs inside the `versionchange` transaction after the declared
+stores and indexes are created, and records the new level in that same
+transaction. Everything there is synchronous — `migrate` queues a cursor
+walk instead of returning a promise, and `onUpgrade` cannot be `async`.
+
+A database created by seitu 1.4 or earlier has no recorded level; it starts
+at its current IndexedDB version, which is the `oldVersion` those releases
+passed to `onUpgrade`, so no migration that already had its turn runs again.
+The first open adds the meta store with one extra version bump. If automatic
+bumps took such a database past your `version`, choose a `version` above the
+highest IndexedDB version your users can have for the next migration.
 
 `migrate` rewrites fields, not keys: changing the `keyPath` field of a row
 aborts the upgrade. Indexes are created and filled before `onUpgrade` runs,
 so a migration cannot clean up rows for a `unique` index added in the same
 version — add the index in a later version than the cleanup. A failed
-upgrade rolls back whole and is reported with `console.warn`: `ready` still
-resolves, but reads and writes then reject, because every access retries the
-same failing upgrade.
+upgrade (including `onUpgrade` throwing) rolls back whole, level included,
+and is reported with `console.warn`: `ready` still resolves, but reads and
+writes then reject, because every access retries the same failing upgrade.
+
+An upgrade waits for every other connection to close. Handles from this
+library close theirs on `versionchange`; an old tab or a raw connection that
+does not keeps the upgrade blocked. Then `ready` resolves with a
+`console.warn` so the app can render on default values, while reads, writes
+and storage hydration wait and run once the other connection closes. A
+connection the browser closes on its own (storage cleared, disk error) is
+dropped and reopened on the next access.
 
 Every write is one transaction, and only one. A single `put`, `delete`, `set`
 or `clear` call opens a `readwrite` transaction and queues all of its rows or
 keys on it, so a batch lands whole or not at all; two calls are two
 transactions, and none of them spans stores. Reads work the same way: each
-one is its own `readonly` snapshot.
+one is its own `readonly` snapshot. A row or key the browser rejects while
+queuing (an invalid key, a value that cannot be cloned) aborts the whole
+transaction.
 
 ### Vanilla
 
@@ -122,6 +170,15 @@ Key/value store for `createIndexedDb({ stores })`. `get()` reads an
 in-memory cache hydrated from IndexedDB (`await db.ready`). `set`/`clear`
 update the cache now and persist later. SSR snapshot is `defaultValues`.
 
+`set` and `clear` never reject. One call is one transaction: if it fails
+(a value that cannot be cloned, quota, a closed database) nothing from it is
+stored, the failure is logged, and the cache is re-read from IndexedDB
+before the returned promise resolves, so the UI never keeps a value that
+would be gone after a reload. Subscribers are notified after the write has
+started; one that throws is reported as an uncaught error (`reportError`)
+and does not stop the write. Writes from other tabs re-hydrate subscribed
+handles through `BroadcastChannel`.
+
 ### Vanilla
 
 ```ts twoslash title="settings-storage.ts"
@@ -187,6 +244,20 @@ re-runs on table changes. On the server, queries stay on `initial`.
 Key paths must name a schema field that can hold a key, and reads are typed
 from that field. Compound (`['id', 'order']`) and nested (`'meta.slug'`)
 paths fall back to `IDBValidKey`.
+
+Rows are validated twice: `put` validates the input and stores the schema's
+output (rejecting with `IndexedDbTableValidationError` on failure), and every
+read validates the stored row again. A row that fails on read is skipped by
+`getAll` and is `undefined` from `get`, unless `onValidationError` returns a
+repaired row. So a schema that transforms (`.transform()`, coercion, a
+`.default()` that changes the shape) must also accept its own output, or
+every row it writes disappears on read.
+
+A batch `put` or `delete` is one transaction: if any row or key is rejected
+(validation, an invalid key, a value that cannot be cloned) nothing in the
+batch is written. Subscribers run after the commit; a subscriber that throws
+is reported as an uncaught error (`reportError`) and does not reject the
+write.
 
 ### Vanilla
 

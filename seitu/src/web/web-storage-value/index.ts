@@ -9,6 +9,7 @@ import type {
 import { createReadableSubscription, createSubscription } from '../../core'
 import {
   dispatchStorageEvent,
+  getWebStorage,
   listenStorage,
 } from '../../internal/storage-event'
 import type { ValidationSchemaErrorProps } from '../../internal/validate'
@@ -33,6 +34,19 @@ export interface WebStorageValueOptions<S extends StandardSchemaV1<unknown>> {
 /**
  * Reactive handle for one `localStorage`/`sessionStorage` key. On the server,
  * `get()` and the SSR snapshot are `defaultValue`.
+ *
+ * Values are stored as JSON and re-validated by `schema` on every read, so a
+ * schema that transforms must also accept its own output (or avoid
+ * transforms). A stored string that is not JSON is validated as is; one that
+ * parses as other JSON (e.g. a legacy `12345` read by `z.string()`) fails
+ * validation and falls back to `defaultValue`. `set(undefined)` removes the
+ * key, so `get()` returns `defaultValue`.
+ *
+ * While subscribed, writes from other tabs (`storage` events) and from other
+ * handles in this tab notify; events from the other storage type are ignored.
+ * If the browser blocks storage (sandboxed iframes, disabled site data),
+ * reads return `defaultValue` and writes are skipped, with one warning.
+ * Errors thrown by `setItem` (e.g. `QuotaExceededError`) propagate.
  *
  * @example Vanilla
  * ```ts twoslash title="session-storage.ts"
@@ -83,8 +97,7 @@ export function createWebStorageValue<S extends StandardSchemaV1<unknown>>(
 export function createWebStorageValue(
   options: WebStorageValueOptions<StandardSchemaV1<unknown>>
 ): WebStorageValue<unknown> {
-  const { type, schema, key: storageKey } = options
-  const defaultValue = options.defaultValue ?? null
+  const { type, schema, key: storageKey, defaultValue } = options
   const isDefaultValueObject =
     typeof defaultValue === 'object' && defaultValue !== null
   const label = `createWebStorageValue:${storageKey}`
@@ -92,6 +105,7 @@ export function createWebStorageValue(
   const { subscribe, notify } = createSubscription({
     onFirstSubscribe: () =>
       listenStorage(
+        type,
         // `null` key means `storage.clear()`.
         (event) => event.key === null || event.key === storageKey,
         notify
@@ -102,11 +116,12 @@ export function createWebStorageValue(
   let cachedValue: unknown
 
   const get = () => {
-    if (typeof window === 'undefined') {
+    const storage = getWebStorage(type)
+
+    if (!storage) {
       return defaultValue
     }
 
-    const storage = window[type]
     const raw = storage.getItem(storageKey)
 
     if (cachedRaw !== undefined && raw === cachedRaw) {
@@ -154,11 +169,12 @@ export function createWebStorageValue(
   )
 
   const write = (mutate: (storage: Storage) => string | null) => {
-    if (typeof window === 'undefined') {
+    const storage = getWebStorage(type)
+
+    if (!storage) {
       return
     }
 
-    const storage = window[type]
     const oldRaw = storage.getItem(storageKey)
     const newRaw = mutate(storage)
 
@@ -172,7 +188,15 @@ export function createWebStorageValue(
       write((storage) => {
         const newRaw = JSON.stringify(
           typeof value === 'function' ? value(get()) : value
-        )
+        ) as string | undefined
+
+        // `undefined` has no JSON form: remove the key, so `get()` falls back
+        // to `defaultValue`.
+        if (newRaw === undefined) {
+          storage.removeItem(storageKey)
+          return null
+        }
+
         storage.setItem(storageKey, newRaw)
         return newRaw
       }),

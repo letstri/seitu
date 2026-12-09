@@ -193,6 +193,69 @@ describe('createCookieValue', () => {
         vi.stubGlobal('window', originalWindow)
       }
     })
+    it('hydration snapshot is defaultValue on the client without a reader', () => {
+      document.cookie = `${KEY}=${encodeURIComponent('"dark"')}; Path=/`
+      const value = createCookieValue({
+        key: KEY,
+        schema: z.string(),
+        defaultValue: 'light',
+      })
+      expect(value.getServer()).toBe('light')
+      expect(value.get()).toBe('dark')
+    })
+
+    it('hydration snapshot reads the cookie on the client with a reader', () => {
+      document.cookie = `${KEY}=${encodeURIComponent('"dark"')}; Path=/`
+      const value = createCookieValue({
+        key: KEY,
+        schema: z.string(),
+        defaultValue: 'light',
+        getServerCookies: () => null,
+      })
+      expect(value.getServer()).toBe('dark')
+    })
+
+    it('round-trips a re-encoded value with separators', () => {
+      const originalWindow = globalThis.window
+      vi.stubGlobal('window', undefined)
+      try {
+        const value = createCookieValue({
+          key: KEY,
+          schema: z.string(),
+          defaultValue: 'default',
+          // What the Next.js example builds from a decoded `cookies()` value.
+          getServerCookies: () =>
+            `${KEY}=${encodeURIComponent(JSON.stringify('a;b'))}`,
+        })
+        expect(value.get()).toBe('a;b')
+      } finally {
+        vi.stubGlobal('window', originalWindow)
+      }
+    })
+  })
+
+  describe('undefined', () => {
+    it('set(undefined) deletes the cookie and falls back to defaultValue', () => {
+      const value = createCookieValue({
+        key: KEY,
+        schema: z.string().optional(),
+        defaultValue: 'fallback',
+      })
+      value.set('a')
+      value.set(undefined)
+      expect(document.cookie).not.toContain(`${KEY}=`)
+      expect(value.get()).toBe('fallback')
+    })
+
+    it('keeps an undefined defaultValue as undefined', () => {
+      const value = createCookieValue({
+        key: KEY,
+        schema: z.string().optional(),
+        defaultValue: undefined,
+      })
+      expect(value.get()).toBeUndefined()
+      expect(value.getServer()).toBeUndefined()
+    })
   })
 
   describe('subscribe', () => {

@@ -9,12 +9,14 @@ import type {
 import { createReadableSubscription, createSubscription } from '../../core'
 import {
   dispatchStorageEvent,
+  getWebStorage,
   listenStorage,
 } from '../../internal/storage-event'
 import type { ValidationSchemaObjectErrorProps } from '../../internal/validate'
 import { validateSchema } from '../../internal/validate'
 import { tryParseJson } from '../../utils/json'
 import type { Simplify } from '../../utils/types'
+import { repairValueObjectWithDefault } from '../../utils/validation'
 
 export type WebStorageInput = Record<string, StandardSchemaV1<unknown, unknown>>
 export type WebStorageOutput<S extends WebStorageInput> = Simplify<{
@@ -48,6 +50,23 @@ export interface WebStorage<O extends Record<string, unknown>>
 /**
  * Reactive handle for `localStorage` or `sessionStorage`. On the server, `get()`
  * and the SSR snapshot are `defaultValues`.
+ *
+ * Each key is stored as JSON and re-validated by its schema on every read, so
+ * a schema that transforms must also accept its own output (or avoid
+ * transforms). A stored string that is not JSON is validated as is; one that
+ * parses as other JSON (e.g. a legacy `12345` read by `z.string()`) fails
+ * validation and falls back to the key's default. An invalid object value is
+ * repaired from its default (valid fields kept) unless `onValidationError`
+ * returns a value. `set` writes only the given keys; an `undefined` entry
+ * removes its key. A `set` that changes nothing does not notify and keeps
+ * the same `get()` object.
+ *
+ * While subscribed, writes from other tabs (`storage` events) and from other
+ * handles in this tab notify; events from the other storage type are ignored.
+ * If the browser blocks storage (sandboxed iframes, disabled site data),
+ * reads return `defaultValues` and writes are skipped, with one warning.
+ * Errors thrown by `setItem` (e.g. `QuotaExceededError`) propagate after
+ * subscribers are notified about the keys already written.
  *
  * @example Vanilla
  * ```ts twoslash title="session-storage.ts"
@@ -110,6 +129,7 @@ export function createWebStorage<S extends WebStorageInput>(
   const { subscribe, notify } = createSubscription({
     onFirstSubscribe: () =>
       listenStorage(
+        options.type,
         (event) =>
           !isWriting && (event.key === null || storageKeys.has(event.key)),
         notify
@@ -122,12 +142,36 @@ export function createWebStorage<S extends WebStorageInput>(
   const cachedValues: unknown[] = []
   let cachedOutput: WebStorageOutput<S> | undefined
 
+  const read = (key: keyof WebStorageOutput<S>, raw: string | null) => {
+    const defaultValue = defaultValues[key]
+
+    if (raw === null) {
+      return defaultValue
+    }
+
+    return validateSchema(options.schemas[key], tryParseJson(raw), {
+      defaultValue,
+      label: `createWebStorage:${String(key)}`,
+      key,
+      onError: (props) => {
+        const toReturn = options.onValidationError?.(props)
+
+        return toReturn === undefined &&
+          typeof defaultValue === 'object' &&
+          defaultValue !== null
+          ? repairValueObjectWithDefault(props as never)
+          : toReturn
+      },
+    })
+  }
+
   const get = () => {
-    if (typeof window === 'undefined') {
+    const storage = getWebStorage(options.type)
+
+    if (!storage) {
       return defaultValues
     }
 
-    const storage = window[options.type]
     let changed = cachedOutput === undefined
 
     for (let i = 0; i < keys.length; i++) {
@@ -138,17 +182,10 @@ export function createWebStorage<S extends WebStorageInput>(
         continue
       }
 
-      changed = true
+      // Cache the raw only after validation, so a throw repeats on next read.
+      cachedValues[i] = read(key, raw)
       cachedRaws[i] = raw
-      cachedValues[i] =
-        raw === null
-          ? defaultValues[key]
-          : validateSchema(options.schemas[key], tryParseJson(raw), {
-              defaultValue: defaultValues[key],
-              label: `createWebStorage:${String(key)}`,
-              key,
-              onError: options.onValidationError,
-            })
+      changed = true
     }
 
     if (!changed) {
@@ -171,46 +208,63 @@ export function createWebStorage<S extends WebStorageInput>(
     () => defaultValues
   )
 
-  const write = (mutate: (storage: Storage) => void) => {
-    if (typeof window === 'undefined') {
+  // `null` removes the key. `get()` diffs raws per key, so a write that
+  // changes nothing keeps the same output and does not notify. Notify in
+  // `finally`: keys written before a throw (e.g. QuotaExceededError) still
+  // reach this handle's subscribers, then the error propagates.
+  const write = (
+    getEntries: () => [storageKey: string, raw: string | null][]
+  ) => {
+    const storage = getWebStorage(options.type)
+
+    if (!storage) {
       return
     }
 
+    let changed = false
     isWriting = true
     try {
-      mutate(window[options.type])
+      for (const [storageKey, newRaw] of getEntries()) {
+        const oldRaw = storage.getItem(storageKey)
+
+        if (oldRaw === newRaw) {
+          continue
+        }
+
+        if (newRaw === null) {
+          storage.removeItem(storageKey)
+        } else {
+          storage.setItem(storageKey, newRaw)
+        }
+
+        changed = true
+        dispatchStorageEvent(storage, storageKey, oldRaw, newRaw)
+      }
     } finally {
       isWriting = false
+
+      if (changed) {
+        notify()
+      }
     }
-    cachedOutput = undefined
-    notify()
   }
 
   return {
     ...readable,
     set: (value) => {
-      write((storage) => {
-        const resolvedValue = typeof value === 'function' ? value(get()) : value
-
-        for (const [key, entry] of Object.entries(resolvedValue)) {
-          const storageKey = resolveKey(key)
-          const oldValue = storage.getItem(storageKey)
-          const newValue = JSON.stringify(entry)
-
-          storage.setItem(storageKey, newValue)
-          dispatchStorageEvent(storage, storageKey, oldValue, newValue)
-        }
-      })
+      write(() =>
+        Object.entries(typeof value === 'function' ? value(get()) : value).map(
+          ([key, entry]) => [
+            resolveKey(key),
+            // `undefined` has no JSON form: remove the key, so `get()` falls
+            // back to its default value.
+            (JSON.stringify(entry) as string | undefined) ?? null,
+          ]
+        )
+      )
     },
     clear: () => {
-      write((storage) => {
-        for (const storageKey of storageKeyList) {
-          const oldValue = storage.getItem(storageKey)
-
-          storage.removeItem(storageKey)
-          dispatchStorageEvent(storage, storageKey, oldValue, null)
-        }
-      })
+      write(() => storageKeyList.map((storageKey) => [storageKey, null]))
     },
     '~': {
       ...readable['~'],

@@ -451,4 +451,88 @@ describe('createWebStorageValue server snapshot', () => {
     value.set(2)
     expect(callback).toHaveBeenCalledOnce()
   })
+
+  it('set(undefined) removes the key and falls back to defaultValue', () => {
+    const value = createWebStorageValue({
+      type: 'localStorage',
+      schema: z.string().optional(),
+      key: TEST_KEY,
+      defaultValue: 'fallback',
+    })
+    value.set('a')
+    const callback = vi.fn()
+    value.subscribe(callback)
+
+    value.set(undefined)
+    expect(window.localStorage.getItem(TEST_KEY)).toBeNull()
+    expect(value.get()).toBe('fallback')
+    expect(callback).toHaveBeenCalledOnce()
+  })
+
+  it('keeps an undefined defaultValue as undefined', () => {
+    const value = createWebStorageValue({
+      type: 'localStorage',
+      schema: z.string().optional(),
+      key: TEST_KEY,
+      defaultValue: undefined,
+    })
+    expect(value.get()).toBeUndefined()
+    expect(value.getServer()).toBeUndefined()
+    value.set(undefined)
+    expect(value.get()).toBeUndefined()
+  })
+
+  it('ignores storage events from the other storage type', () => {
+    const local = createWebStorageValue({
+      type: 'localStorage',
+      schema: z.number(),
+      key: TEST_KEY,
+      defaultValue: 0,
+    })
+    const session = createWebStorageValue({
+      type: 'sessionStorage',
+      schema: z.number(),
+      key: TEST_KEY,
+      defaultValue: 0,
+    })
+    const callback = vi.fn()
+    local.subscribe(callback)
+
+    try {
+      session.set(3)
+      expect(callback).not.toHaveBeenCalled()
+
+      // Events without a storageArea still notify.
+      window.dispatchEvent(new StorageEvent('storage', { key: TEST_KEY }))
+      expect(callback).toHaveBeenCalledOnce()
+    } finally {
+      session.clear()
+    }
+  })
+
+  it('falls back to defaultValue and skips writes when storage is blocked', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const spy = vi
+      .spyOn(window, 'localStorage', 'get')
+      .mockImplementation(() => {
+        throw new DOMException('denied', 'SecurityError')
+      })
+
+    try {
+      const value = createWebStorageValue({
+        type: 'localStorage',
+        schema: z.number(),
+        key: TEST_KEY,
+        defaultValue: 4,
+      })
+      expect(value.get()).toBe(4)
+      expect(() => value.set(5)).not.toThrow()
+      expect(() => value.clear()).not.toThrow()
+      expect(value.get()).toBe(4)
+      expect(warn).toHaveBeenCalled()
+    } finally {
+      spy.mockRestore()
+      warn.mockRestore()
+    }
+  })
 })

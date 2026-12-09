@@ -11,7 +11,8 @@ import { createReadableSubscription, createSubscription } from '../../core'
 import {
   createBroadcaster,
   requestToPromise,
-  transactionDone,
+  safeNotify,
+  writeTransaction,
 } from '../../internal/indexed-db-request'
 import type { ValidationSchemaObjectErrorProps } from '../../internal/validate'
 import { validateSchema } from '../../internal/validate'
@@ -38,9 +39,16 @@ export interface IndexedDbStorage<O extends Record<string, unknown>>
     Writable<Partial<O>, O>,
     Clearable,
     IndexedDbStoreHandle {
-  /** Update the cache now; persist asynchronously. Never rejects. */
+  /**
+   * Update the cache now; persist asynchronously. Never rejects: a failed
+   * write is logged and the cache is re-read from IndexedDB before the
+   * promise resolves.
+   */
   set: (value: Partial<O> | ((prev: O) => Partial<O>)) => Promise<void>
-  /** Reset cache to defaults; delete keys asynchronously. Never rejects. */
+  /**
+   * Reset cache to defaults; delete keys asynchronously. Never rejects, and
+   * rolls back like `set` when the delete fails.
+   */
   clear: () => Promise<void>
   /** Never rejects. */
   hydrate: () => Promise<O>
@@ -148,7 +156,7 @@ function createStorage<S extends WebStorageInput>(
 
     if (!deepEqual(cache, next)) {
       cache = next
-      notify()
+      safeNotify(notify)
     }
 
     return cache
@@ -165,8 +173,10 @@ function createStorage<S extends WebStorageInput>(
 
   let ready: Promise<O> | undefined
   let inFlight: Promise<O> | undefined
-  const rehydrate = () => {
-    if (!inFlight) {
+  // `force` starts a fresh read even if one is in flight; the older one then
+  // resolves without touching the cache (see `hydrateSeq`).
+  const rehydrate = (force = false) => {
+    if (!inFlight || force) {
       const run = safeHydrate().finally(() => {
         if (inFlight === run) {
           inFlight = undefined
@@ -199,14 +209,18 @@ function createStorage<S extends WebStorageInput>(
     }
 
     try {
-      const database = await db['~'].getDatabase()
-      const transaction = database.transaction(storeName, 'readwrite')
-      mutate(transaction.objectStore(storeName))
-      await transactionDone(transaction)
-      broadcast()
+      await writeTransaction(await db['~'].getDatabase(), storeName, mutate)
     } catch (error) {
-      console.warn(`[${label}] Failed to write to IndexedDB.`, error)
+      console.warn(
+        `[${label}] Failed to write to IndexedDB, reverting to the stored values.`,
+        error
+      )
+      // Nothing from this write landed. Re-read so the cache does not show
+      // values that would vanish on reload; keys written since keep theirs.
+      await rehydrate(true)
+      return
     }
+    broadcast()
   }
 
   return {
@@ -217,27 +231,31 @@ function createStorage<S extends WebStorageInput>(
 
       markWritten(Object.keys(resolved) as (keyof O)[])
       cache = { ...cache, ...resolved }
-      notify()
 
-      return persist((store) => {
+      // Start persisting before notifying so a throwing subscriber cannot
+      // skip the write.
+      const persisted = persist((store) => {
         for (const [key, entry] of Object.entries(resolved)) {
           store.put(entry, resolveKey(key as keyof O))
         }
       })
+      safeNotify(notify)
+      return persisted
     },
     clear: () => {
       ensureReady()
       markWritten(keys)
       cache = { ...options.defaultValues }
-      notify()
 
-      return persist((store) => {
+      const persisted = persist((store) => {
         for (const key of keys) {
           store.delete(resolveKey(key))
         }
       })
+      safeNotify(notify)
+      return persisted
     },
-    hydrate: rehydrate,
+    hydrate: () => rehydrate(),
     db,
     storeName,
     '~': {
@@ -253,6 +271,15 @@ function createStorage<S extends WebStorageInput>(
  * Key/value store for `createIndexedDb({ stores })`. `get()` reads an
  * in-memory cache hydrated from IndexedDB (`await db.ready`). `set`/`clear`
  * update the cache now and persist later. SSR snapshot is `defaultValues`.
+ *
+ * `set` and `clear` never reject. One call is one transaction: if it fails
+ * (a value that cannot be cloned, quota, a closed database) nothing from it is
+ * stored, the failure is logged, and the cache is re-read from IndexedDB
+ * before the returned promise resolves, so the UI never keeps a value that
+ * would be gone after a reload. Subscribers are notified after the write has
+ * started; one that throws is reported as an uncaught error (`reportError`)
+ * and does not stop the write. Writes from other tabs re-hydrate subscribed
+ * handles through `BroadcastChannel`.
  *
  * @example Vanilla
  * ```ts twoslash title="settings-storage.ts"

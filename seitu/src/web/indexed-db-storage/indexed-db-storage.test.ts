@@ -285,6 +285,108 @@ describe('createIndexedDbStorage', () => {
   })
 
   describe('resilience', () => {
+    it('persists nothing from a set that cannot be cloned and rolls the cache back', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const storage = createStorage({
+        schemas: { a: z.any(), b: z.any() },
+        defaultValues: { a: 0, b: 0 },
+      })
+      await hydrated(storage)
+
+      const pending = storage.set({ a: 1, b: () => 1 })
+      expect(storage.get().a).toBe(1) // optimistic
+      await expect(pending).resolves.toBeUndefined()
+      expect(storage.get()).toEqual({ a: 0, b: 0 })
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('Failed to write'),
+        expect.objectContaining({ name: 'DataCloneError' })
+      )
+
+      const reloaded = createStorage({
+        schemas: { a: z.any(), b: z.any() },
+        defaultValues: { a: 0, b: 0 },
+      })
+      expect(await hydrated(reloaded)).toEqual({ a: 0, b: 0 })
+      warn.mockRestore()
+    })
+
+    it('rolls back a failed write to the stored values and keeps later writes', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const storage = createStorage({
+        schemas: { a: z.number(), b: z.number() },
+        defaultValues: { a: 0, b: 0 },
+      })
+      await storage.set({ a: 5 })
+
+      const put = vi
+        .spyOn(IDBObjectStore.prototype, 'put')
+        .mockImplementationOnce(() => {
+          throw new DOMException('Quota exceeded', 'QuotaExceededError')
+        })
+      const listener = vi.fn()
+      storage.subscribe(listener)
+
+      const failed = storage.set({ a: 9 })
+      const later = storage.set({ b: 7 })
+      expect(storage.get()).toEqual({ a: 9, b: 7 })
+      await Promise.all([failed, later])
+
+      expect(storage.get()).toEqual({ a: 5, b: 7 })
+      expect(listener).toHaveBeenLastCalledWith({ a: 5, b: 7 })
+      put.mockRestore()
+      warn.mockRestore()
+    })
+
+    it('rolls back a failed clear', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const storage = createStorage({
+        schemas: { a: z.number() },
+        defaultValues: { a: 0 },
+      })
+      await storage.set({ a: 5 })
+
+      const del = vi
+        .spyOn(IDBObjectStore.prototype, 'delete')
+        .mockImplementationOnce(() => {
+          throw new DOMException('Closing', 'InvalidStateError')
+        })
+      const pending = storage.clear()
+      expect(storage.get()).toEqual({ a: 0 })
+      await pending
+      expect(storage.get()).toEqual({ a: 5 })
+      del.mockRestore()
+      warn.mockRestore()
+    })
+
+    it('persists even when a subscriber throws, and reports the error', async () => {
+      const report = vi.fn()
+      vi.stubGlobal('reportError', report)
+      const storage = createStorage({
+        schemas: { a: z.number() },
+        defaultValues: { a: 0 },
+      })
+      await hydrated(storage)
+      const boom = new Error('boom')
+      storage.subscribe(() => {
+        throw boom
+      })
+
+      let pending: Promise<void> | undefined
+      expect(() => {
+        pending = storage.set({ a: 5 })
+      }).not.toThrow()
+      await expect(pending).resolves.toBeUndefined()
+      expect(report).toHaveBeenCalledWith(boom)
+      expect(() => storage.clear()).not.toThrow()
+
+      const reloaded = createStorage({
+        schemas: { a: z.number() },
+        defaultValues: { a: 0 },
+      })
+      await storage.set({ a: 6 })
+      expect(await reloaded.hydrate()).toEqual({ a: 6 })
+    })
+
     it('falls back to defaults and logs when reading fails (ready never rejects)', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       vi.stubGlobal('indexedDB', {
@@ -315,6 +417,23 @@ describe('createIndexedDbStorage hydration', () => {
     vi.stubGlobal('indexedDB', new IDBFactory())
   })
 
+  it('re-hydrates a subscribed handle when another tab writes', async () => {
+    const options = {
+      schemas: { count: z.number() },
+      defaultValues: { count: 0 },
+    }
+    const a = createStorage(options, 'tabs')
+    const b = createStorage(options, 'tabs')
+    await Promise.all([a.db.ready, b.db.ready])
+
+    const listener = vi.fn()
+    b.subscribe(listener)
+    await a.set({ count: 3 })
+
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledWith({ count: 3 }))
+    expect(b.get()).toEqual({ count: 3 })
+  })
+
   it('hydrates when the database opens, once', async () => {
     const read = vi.spyOn(IDBObjectStore.prototype, 'get')
 
@@ -329,7 +448,12 @@ describe('createIndexedDbStorage hydration', () => {
     })
     expect(db.stores.settings.get()).toEqual({ count: 0 })
     await db.ready
-    expect(read).toHaveBeenCalledOnce()
+    // The open also reads the internal migration level; count reads of this store.
+    expect(
+      read.mock.contexts.filter(
+        (store) => (store as IDBObjectStore).name === 'settings'
+      )
+    ).toHaveLength(1)
 
     read.mockRestore()
   })
