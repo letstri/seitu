@@ -13,7 +13,7 @@ online.subscribe(v => console.log(v ? 'online' : 'offline'))
 ## Interface
 
 ```ts
-interface IsOnline extends Subscribable<boolean>, Readable<boolean> {}
+interface IsOnline extends Subscribable<boolean>, ServerReadable<boolean> {}
 ```
 
 No options. Returns `true` during SSR (when `navigator` is undefined). Lazy — only listens to events while subscribed.
@@ -67,7 +67,7 @@ Correct:
 const online = createIsOnline()
 ```
 
-Returns false when offline API unavailable; safe at module scope.
+Returns `true` when `navigator` is unavailable (SSR), so it is safe at module scope.
 
 ## Source
 

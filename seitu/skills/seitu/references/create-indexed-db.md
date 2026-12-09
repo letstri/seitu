@@ -1,6 +1,6 @@
 # createIndexedDb
 
-Single owner of an IndexedDB connection. Takes `createIndexedDbStorage` / `createIndexedDbTable` definitions under `stores` (the key is the object store name), builds one handle per definition under `db.stores`, creates missing stores and indexes, bumps the version automatically, and serializes concurrent databases with the same name so they never race during an upgrade.
+Single owner of an IndexedDB connection. Takes `createIndexedDbStorage` / `createIndexedDbTable` definitions under `stores` (the key is the object store name), builds one handle per definition under `db.stores`, creates missing stores and indexes, bumps the IndexedDB version automatically, records which migrations have run, and serializes concurrent databases with the same name so they never race during an upgrade.
 
 ```ts
 import {
@@ -40,12 +40,12 @@ await db.ready
 | --- | --- | --- |
 | `name` | `string` | Database name |
 | `stores` | `Record<string, IndexedDbStore>` | Storage/table definitions keyed by object store name |
-| `version?` | `number` | Minimum version. Bumped automatically when a store/index is missing |
-| `onUpgrade?` | `(ctx) => void` | Runs inside the `versionchange` transaction after stores/indexes are created. For data migrations |
+| `version?` | `number` | Migration level (default `1`), not the IndexedDB version. Raise it only to run a data migration; stores/indexes need no change |
+| `onUpgrade?` | `(ctx) => void` | Runs inside the `versionchange` transaction after stores/indexes are created, only when `version` is above the recorded level. For data migrations |
 
 ## Migrations
 
-Bump `version` when existing rows need rewriting (new stores and indexes bump it on their own), then rewrite rows with `ctx.migrate`:
+Raise `version` by one when existing rows need rewriting (new stores and indexes need no `version` change), then rewrite rows with `ctx.migrate`:
 
 ```ts
 const db = createIndexedDb({
@@ -60,9 +60,13 @@ const db = createIndexedDb({
 })
 ```
 
+`version` is a migration level kept apart from the IndexedDB version, which also moves on its own whenever a store or index is added. The applied level is stored in the database (internal `__seitu_meta__` store, a reserved name) inside the upgrade transaction. `onUpgrade` runs whenever `version` is above it, with `oldVersion` = recorded level (`0` for a new database) and `newVersion` = `version`, regardless of automatic bumps in between; it does not run for automatic bumps alone, and never twice for one level. So fresh and upgraded clients take the same `oldVersion < N` branches. `ctx.database.version` is still the raw IndexedDB version. Never lower `version`.
+
+Databases created by seitu 1.4 or earlier have no recorded level: they start at their current IndexedDB version (what those releases passed as `oldVersion`), so nothing that already had its turn runs again, and the first open adds the meta store with one extra bump. If automatic bumps took such a database past your `version`, pick a `version` above the highest IndexedDB version users can have for the next migration.
+
 `migrate(storeName, rewrite)` walks every row of a declared store with a cursor. Store names and row types come from `stores`; the row is also indexable by any key, so fields the current schema dropped are still readable. Return the new row, `null` to delete it, or nothing to keep it.
 
-Everything in `onUpgrade` is synchronous: `migrate` queues the cursor walk and returns `void`, `onUpgrade` cannot be `async`, and a throw inside `rewrite` aborts the `versionchange` transaction, so the database is never half-migrated. `transaction` and `database` stay on the context for raw IndexedDB work.
+Everything in `onUpgrade` is synchronous: `migrate` queues the cursor walk and returns `void`, `onUpgrade` cannot be `async`, and a throw inside `rewrite` or `onUpgrade` aborts the `versionchange` transaction (recorded level included), so the database is never half-migrated. `transaction` and `database` stay on the context for raw IndexedDB work.
 
 Limits of the cursor walk:
 
@@ -91,9 +95,9 @@ await todos.put({ id: '3', title: 'Reconcile', status: 'open' })
 await sync.set({ pending: 1 })
 ```
 
-- Batch a write by passing the array to one call, never by awaiting one call per row: rows are validated before the transaction opens (a bad row rejects with nothing written), and subscribers plus other tabs are notified once per call.
+- Batch a write by passing the array to one call, never by awaiting one call per row: rows are validated before the transaction opens, a row or key the browser rejects while queuing (`DataError`, `DataCloneError`) aborts the whole transaction, so a bad row rejects with nothing written, and subscribers plus other tabs are notified once per call.
 - Nothing spans stores. Order cross-store writes to fail safe — write the rows first, then the pointer that makes them visible.
-- A table write rejects when its transaction aborts. A storage write never rejects: the cache already holds the new value and a failed persist is `console.warn` only, so confirm through `hydrate()` when it matters.
+- A table write rejects when its transaction aborts, and only then: a subscriber that throws after the commit is reported with `reportError` instead. A storage write never rejects: the cache holds the new value right away; a failed persist is `console.warn`ed and the cache is re-read from IndexedDB before the promise resolves, so it never keeps a value a reload would lose.
 - The one wide transaction is `versionchange`: everything `onUpgrade` queues shares it, which is why a failed migration rolls back whole.
 
 ## Interface
@@ -124,11 +128,11 @@ interface IndexedDbStore<Handle> {
 
 - Builds every handle synchronously in the constructor. A definition is reusable: the same one can back several stores or databases, each gets its own handle.
 - Opens eagerly in the browser; `ready` also awaits every storage's first hydrate. Tables have nothing to hydrate.
-- Missing store or index → closes, reopens at `version + 1`, creates it in `onupgradeneeded`.
-- `version` is a **minimum**, not a pin. A pinned version lower than the existing one is recovered automatically.
+- Missing store, index or meta store, or recorded level below `version` → closes, reopens at `max(current + 1, version)`, fixes it in `onupgradeneeded`.
+- `version` is a migration level, not a pin on the IndexedDB version. An IndexedDB version above it is fine.
 - `onUpgrade` receives `migrate(storeName, rewrite)` for cursor-based row migrations (see [Migrations](#migrations)).
-- Another connection upgrading the database → this handle closes and reopens on next access (`onversionchange`).
-- Upgrade blocked by a foreign connection → `console.warn`, then waits.
+- Another connection upgrading the database → this handle closes and reopens on next access (`onversionchange`). The browser closing the connection (`onclose`) does the same.
+- Upgrade blocked by a foreign connection → `console.warn`, `ready` resolves (storages stay on defaults), and reads, writes and hydration wait until the other connection closes.
 - Two databases with the same `name` created in the same tick are serialized through a module-level lock.
 - SSR (no `indexedDB`): `ready` resolves, `getDatabase()` rejects.
 

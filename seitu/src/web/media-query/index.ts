@@ -186,7 +186,9 @@ export interface MediaQueryOptions<T extends string> {
 
 /**
  * Reactive media query. On the server, `get()` and the SSR snapshot are
- * `defaultMatches` (`false`).
+ * `defaultMatches` (`false`). The `MediaQueryList` is created on first read,
+ * so module-level handles are safe where `matchMedia` is missing (SSR, jsdom);
+ * there `get()` also returns `defaultMatches`.
  *
  * @example Vanilla
  * ```ts twoslash title="media-query.ts"
@@ -231,21 +233,43 @@ export interface MediaQueryOptions<T extends string> {
 export function createMediaQuery<T extends string>(
   options: MediaQueryOptions<T>
 ): MediaQuery {
-  const match =
-    typeof window === 'undefined' ? null : window.matchMedia(options.query)
+  // Created lazily and skipped where `matchMedia` is missing (SSR, jsdom), so a
+  // module-level handle never throws at import.
+  let match: MediaQueryList | undefined
+  const getMatch = (): MediaQueryList | undefined => {
+    if (
+      !match &&
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function'
+    ) {
+      match = window.matchMedia(options.query)
+    }
+
+    return match
+  }
 
   const { subscribe, notify } = createSubscription({
     onFirstSubscribe: () => {
-      match?.addEventListener('change', notify)
-
-      return () => {
-        match?.removeEventListener('change', notify)
+      const mql = getMatch()
+      if (!mql) {
+        return
       }
+
+      const listener = () => notify()
+
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', listener)
+        return () => mql.removeEventListener('change', listener)
+      }
+
+      // Safari < 14 only has the deprecated listener API.
+      mql.addListener(listener)
+      return () => mql.removeListener(listener)
     },
   })
 
   const defaultMatches = options.defaultMatches ?? false
-  const get = (): boolean => match?.matches ?? defaultMatches
+  const get = (): boolean => getMatch()?.matches ?? defaultMatches
 
   return createReadableSubscription(
     get,

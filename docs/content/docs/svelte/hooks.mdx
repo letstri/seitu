@@ -5,8 +5,22 @@ description: "Subscribe to a reactive value from a Svelte component."
 
 ## useSubscription()
 Pass a handle or a
-factory (run once). Returns a Svelte `Readable` (`$value`); it attaches on
-first subscriber and detaches on last.
+factory (run once). Returns a `svelte/store` `Readable` (`$value`); it
+attaches on first subscriber and detaches on last. Callable handles
+(`createDebouncedFn`, `createThrottledFn`) are treated as handles, not
+factories.
+
+On the server it renders `getServer()` (falling back to `get()`) and never
+subscribes. On the client it always starts from `get()`: Svelte has no public
+hydration flag. Svelte 5 hydration repairs text, most attributes (`class`,
+`href`, `data-*`, ...) and `{#if}` branches that differ from the server HTML,
+but keeps the server value for `<img src>`/`srcset` and `{@html}` until the
+value next changes. For those, render the server value until `onMount` runs
+(see the example below).
+
+The result is a store, not a rune. In `.svelte.ts`/`.svelte.js` modules or
+`$derived`, wrap it with `fromStore()` from `svelte/store` and read
+`.current`.
 
 ### Inline subscription
 
@@ -66,4 +80,48 @@ first subscriber and detaches on last.
 </script>
 
 <div>{$count}</div>
+```
+
+### In a rune module (.svelte.ts)
+
+```ts
+import { createStore } from 'seitu'
+import { useSubscription } from 'seitu/svelte'
+import { fromStore } from 'svelte/store'
+
+const count = createStore(0)
+const value = fromStore(useSubscription(count))
+
+export const doubled = {
+  get current() {
+    return value.current * 2
+  },
+}
+```
+
+### Hydration-safe image src
+
+```svelte
+<script lang="ts">
+  import { onMount } from 'svelte'
+  import { createWebStorageValue } from 'seitu/web'
+  import { useSubscription } from 'seitu/svelte'
+  import * as z from 'zod'
+
+  const avatar = createWebStorageValue({
+    type: 'localStorage',
+    key: 'avatar',
+    defaultValue: '/default.png',
+    schema: z.string(),
+  })
+  const value = useSubscription(avatar)
+
+  // Svelte keeps the server `src` during hydration; switch after mount.
+  let mounted = $state(false)
+  onMount(() => {
+    mounted = true
+  })
+</script>
+
+<img alt="" src={mounted ? $value : avatar.getServer()} />
 ```

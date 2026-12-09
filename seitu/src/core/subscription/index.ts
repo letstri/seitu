@@ -74,6 +74,8 @@ export interface Subscription {
  *
  * - `onFirstSubscribe` attaches on first subscriber and cleans up on last.
  * - `notify` calls every subscriber; the first throw is rethrown after the loop.
+ * - With `{ immediate: true }`, a throwing callback is unsubscribed before the
+ *   error is rethrown.
  * - `size` is the subscriber count.
  *
  * @example
@@ -126,11 +128,7 @@ export function createSubscription(options?: {
       subscribers.add(callback)
       snapshot = undefined
 
-      if (opts?.immediate) {
-        callback()
-      }
-
-      return () => {
+      const unsubscribe = () => {
         if (!subscribers.delete(callback)) {
           return
         }
@@ -141,6 +139,18 @@ export function createSubscription(options?: {
           onEmpty = undefined
         }
       }
+
+      if (opts?.immediate) {
+        try {
+          callback()
+        } catch (error) {
+          // The caller never receives `unsubscribe`, so undo the subscription.
+          unsubscribe()
+          throw error
+        }
+      }
+
+      return unsubscribe
     },
     notify,
     get size() {

@@ -2,37 +2,36 @@ import { deepEqual } from 'fast-equals'
 import * as React from 'react'
 
 import type { Readable, Subscribable } from '../../core'
+import { isSourceFactory } from '../../internal/resolve-source'
 
 export interface UseSubscriptionOptions<
   S extends Subscribable<any> & Readable<any>,
   R = S['~']['output'],
 > {
+  /** Derive a slice; the component re-renders only when the slice changes. */
   selector?: (value: S['~']['output']) => R
+  /**
+   * Rebuild a factory source when these change. Keep the array length
+   * constant across renders, like any React dependency list.
+   */
   deps?: React.DependencyList
+  /** Compares the previous and next selection. Defaults to `deepEqual`. */
   isEqual?: (prev: R, next: R) => boolean
-}
-
-const UNSET = Symbol('seitu.unset')
-
-interface Cell<S extends Subscribable<any> & Readable<any>, R> {
-  subscription: S
-  selector: ((value: S['~']['output']) => R) | undefined
-  isEqual: (prev: R, next: R) => boolean
-  version: number
-  snapshotVersion: number
-  raw: unknown
-  snapshotSelector: ((value: S['~']['output']) => R) | undefined
-  snapshot: R | typeof UNSET
-  server: { value: R } | undefined
 }
 
 /**
  * Subscribe to a reactive value. Pass a handle or a factory (run once; recreated
- * when `deps` change).
+ * when `deps` change). Callable handles such as `createDebouncedFn` and
+ * `createThrottledFn` are handles, not factories. Keep `deps` the same length
+ * on every render.
  *
  * Sources with `getServer` (every `seitu/web` handle) use it for SSR and
- * hydration; others use `get()`. `getSnapshot` skips selector/equality when
- * source, selector, and version are unchanged — keep `selector` stable.
+ * hydration; others use `get()`. `get()` must return the same reference until
+ * the value changes, and a new one when it does: a source that mutates its
+ * value in place and calls `notify()` won't re-render. A stable `selector`
+ * runs only when `get()` returns a new reference; an inline one also runs once
+ * per render. `isEqual` (default `deepEqual`) keeps the previous selection when
+ * the next one is equal.
  * Factories run during render (twice under StrictMode); keep them cheap and
  * create long-lived resources at module scope.
  *
@@ -130,83 +129,72 @@ export function useSubscription<
   R = S['~']['output'],
 >(source: S | (() => S), options?: UseSubscriptionOptions<S, R>): R {
   const { selector, deps = [], isEqual = deepEqual } = options ?? {}
-  const isFactory = typeof source === 'function'
+  const isFactory = isSourceFactory(source)
 
   const subscription = React.useMemo(
     () => (isFactory ? source() : source),
     [isFactory ? undefined : source, ...deps]
   )
 
-  const cell = React.useRef<Cell<S, R> | null>(null)
-  const c = (cell.current ??= {
-    subscription,
-    selector,
-    isEqual,
-    version: 0,
-    snapshotVersion: -1,
-    raw: UNSET,
-    snapshotSelector: undefined,
-    snapshot: UNSET,
-    server: undefined,
-  })
-  if (c.subscription !== subscription) {
-    c.subscription = subscription
-    c.raw = UNSET
-    c.snapshot = UNSET
-    c.server = undefined
-  }
-  c.selector = selector
-  c.isEqual = isEqual
+  // Last committed selection. Written only in an effect, so a render that never
+  // commits (e.g. a suspended transition) can't leak into the live tree.
+  const committed = React.useRef<{ value: R } | null>(null)
 
-  const getSnapshot = React.useCallback((): R => {
-    const raw = c.subscription.get()
-    const sel = c.selector
+  // Bound to this render's source, selector and isEqual. React keeps calling the
+  // committed closure until a new one commits, so an abandoned render never
+  // changes what the mounted tree reads. Inline selectors only cost one
+  // selector call per render; `subscribe` below doesn't depend on them.
+  const [getSnapshot, getServerSnapshot] = React.useMemo(() => {
+    // Per-closure caches: an abandoned render's closure is simply dropped.
+    const cache: {
+      client?: { raw: unknown; value: R }
+      server?: { value: R }
+    } = {}
+    const select = (raw: S['~']['output']): R =>
+      selector ? selector(raw) : (raw as R)
 
-    if (
-      c.snapshot !== UNSET &&
-      raw === c.raw &&
-      sel === c.snapshotSelector &&
-      c.version === c.snapshotVersion
-    ) {
-      return c.snapshot
+    const getSnapshot = (): R => {
+      const raw = subscription.get()
+      // Same source reference → same result (also covers React's dev
+      // double-invoke of getSnapshot).
+      if (cache.client && Object.is(cache.client.raw, raw)) {
+        return cache.client.value
+      }
+      const next = select(raw)
+      const prev = cache.client ?? committed.current
+      const value = prev && isEqual(prev.value, next) ? prev.value : next
+      cache.client = { raw, value }
+      return value
     }
 
-    const next = sel ? sel(raw) : (raw as R)
-    c.raw = raw
-    c.snapshotSelector = sel
-    c.snapshotVersion = c.version
-
-    if (c.snapshot !== UNSET && c.isEqual(c.snapshot, next)) {
-      return c.snapshot
+    // Cached so SSR and hydration share one reference.
+    const getServerSnapshot = (): R => {
+      const serverGet = subscription.getServer
+      if (!serverGet) {
+        return getSnapshot()
+      }
+      cache.server ??= { value: select(serverGet()) }
+      return cache.server.value
     }
 
-    c.snapshot = next
-    return next
-  }, [c])
-
-  // Cache server snapshot so SSR and hydration share the same reference.
-  const getServerSnapshot = React.useCallback((): R => {
-    const serverGet = c.subscription.getServer
-    if (!serverGet) {
-      return getSnapshot()
-    }
-
-    if (c.server === undefined) {
-      const raw = serverGet()
-      c.server = { value: c.selector ? c.selector(raw) : (raw as R) }
-    }
-    return c.server.value
-  }, [c, getSnapshot])
+    return [getSnapshot, getServerSnapshot] as const
+  }, [subscription, selector, isEqual])
 
   const subscribe = React.useCallback(
     (onStoreChange: () => void) =>
-      subscription.subscribe(() => {
-        // Invalidate the fast path even when the source mutates in place.
-        c.version++
-        onStoreChange()
-      }),
-    [c, subscription]
+      subscription.subscribe(() => onStoreChange()),
+    [subscription]
   )
 
-  return React.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
+  const value = React.useSyncExternalStore(
+    subscribe,
+    getSnapshot,
+    getServerSnapshot
+  )
+
+  React.useEffect(() => {
+    committed.current = { value }
+  }, [value])
+
+  return value
 }

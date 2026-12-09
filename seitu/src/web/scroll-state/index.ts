@@ -55,7 +55,10 @@ const inactiveState: ScrollStateValue = {
  * Tracks an element's scroll position relative to each edge. Notifies on
  * `scroll` and `ResizeObserver` (not inner content growth — call `'~'.notify()`
  * after that). The element getter is resolved on first subscribe; recreate the
- * handle if the element identity changes (React: `deps`).
+ * handle if the element identity changes (React: `deps`). Pass
+ * `document.scrollingElement` to track the page. RTL scrollers are mapped to
+ * physical `left`/`right`, overscroll is clamped to the scroll range, and a
+ * sub-pixel `remaining` (zoom, HiDPI) counts as `0`.
  *
  * @example Vanilla
  * ```ts twoslash
@@ -130,14 +133,36 @@ export function createScrollState(options: ScrollStateOptions): ScrollState {
   const edge = (
     prev: ScrollStateEdge,
     remaining: number,
+    range: number,
     threshold: number
   ): ScrollStateEdge => {
-    const clamped = Math.max(0, remaining)
-    const reached = remaining <= threshold
+    // Clamp overscroll (iOS rubber-banding) into the scrollable range, and
+    // treat a sub-pixel leftover (fractional offsets under zoom / HiDPI) as 0.
+    const clamped = Math.min(Math.max(remaining, 0), range)
+    const value = clamped < 1 ? 0 : clamped
+    const reached = value <= threshold
 
-    return prev.remaining === clamped && prev.reached === reached
+    return prev.remaining === value && prev.reached === reached
       ? prev
-      : { reached, remaining: clamped }
+      : { reached, remaining: value }
+  }
+
+  // `direction` needs a style read, so it is cached while subscribed and
+  // refreshed on resize or a manual notify.
+  let rtlCache: { element: Element; rtl: boolean } | undefined
+  let observed = false
+
+  const isRtl = (element: Element) => {
+    if (rtlCache?.element === element) {
+      return rtlCache.rtl
+    }
+
+    const rtl = getComputedStyle(element).direction === 'rtl'
+    if (observed) {
+      rtlCache = { element, rtl }
+    }
+
+    return rtl
   }
 
   let last = inactiveState
@@ -149,23 +174,29 @@ export function createScrollState(options: ScrollStateOptions): ScrollState {
       return inactiveState
     }
 
-    const { scrollTop, scrollLeft } = element
-    const top = vertical ? edge(last.top, scrollTop, t.top) : inactive
-    const bottom = vertical
-      ? edge(
-          last.bottom,
-          element.scrollHeight - scrollTop - element.clientHeight,
-          t.bottom
-        )
-      : inactive
-    const left = horizontal ? edge(last.left, scrollLeft, t.left) : inactive
-    const right = horizontal
-      ? edge(
-          last.right,
-          element.scrollWidth - scrollLeft - element.clientWidth,
-          t.right
-        )
-      : inactive
+    let top = inactive
+    let bottom = inactive
+    let left = inactive
+    let right = inactive
+
+    if (vertical) {
+      const { scrollTop } = element
+      const range = Math.max(0, element.scrollHeight - element.clientHeight)
+      top = edge(last.top, scrollTop, range, t.top)
+      bottom = edge(last.bottom, range - scrollTop, range, t.bottom)
+    }
+
+    if (horizontal) {
+      const { scrollLeft } = element
+      const range = Math.max(0, element.scrollWidth - element.clientWidth)
+      // RTL: `scrollLeft` is 0 at the right edge and negative toward the left.
+      const fromLeft =
+        scrollLeft < 0 || (scrollLeft === 0 && isRtl(element))
+          ? range + scrollLeft
+          : scrollLeft
+      left = edge(last.left, fromLeft, range, t.left)
+      right = edge(last.right, range - fromLeft, range, t.right)
+    }
 
     if (
       top !== last.top ||
@@ -179,28 +210,53 @@ export function createScrollState(options: ScrollStateOptions): ScrollState {
     return last
   }
 
-  const { subscribe, notify } = createSubscription({
+  const { subscribe, notify: notifySubscribers } = createSubscription({
     onFirstSubscribe() {
       const element = resolveElement()
       if (!element) {
         return
       }
 
-      const handler = () => notify()
-      element.addEventListener('scroll', handler, { passive: true })
+      observed = true
+      const onScroll = () => notifySubscribers()
+      const onResize = () => notify()
+      const doc = element.ownerDocument
+      const view = doc.defaultView
+      // The viewport scroller fires `scroll` on the document/window, not on
+      // `<html>` / `<body>`, and resizes with the window.
+      const isViewport =
+        element === doc.documentElement ||
+        element === doc.body ||
+        element === doc.scrollingElement
+      const scrollTarget: EventTarget = isViewport && view ? view : element
+
+      scrollTarget.addEventListener('scroll', onScroll, { passive: true })
+      if (isViewport) {
+        view?.addEventListener('resize', onResize, { passive: true })
+      }
 
       const observer =
         typeof ResizeObserver === 'undefined'
           ? undefined
-          : new ResizeObserver(handler)
+          : new ResizeObserver(onResize)
       observer?.observe(element)
 
       return () => {
-        element.removeEventListener('scroll', handler)
+        scrollTarget.removeEventListener('scroll', onScroll)
+        if (isViewport) {
+          view?.removeEventListener('resize', onResize)
+        }
         observer?.disconnect()
+        observed = false
+        rtlCache = undefined
       }
     },
   })
+
+  const notify = () => {
+    rtlCache = undefined
+    notifySubscribers()
+  }
 
   return createReadableSubscription(get, subscribe, notify, () => inactiveState)
 }

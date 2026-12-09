@@ -1,0 +1,13 @@
+```ts
+import { createWebStorageValue } from 'seitu/web'
+import * as z from 'zod'
+
+export const theme = createWebStorageValue({
+  type: 'localStorage',
+  key: 'theme',
+  schema: z.enum(['light', 'dark']),
+  defaultValue: 'light',
+})
+
+theme.subscribe((value) => console.log(value))
+```

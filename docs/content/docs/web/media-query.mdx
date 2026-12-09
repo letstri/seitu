@@ -5,7 +5,9 @@ description: "Reactive media query."
 
 ## createMediaQuery()
 On the server, `get()` and the SSR snapshot are
-`defaultMatches` (`false`).
+`defaultMatches` (`false`). The `MediaQueryList` is created on first read,
+so module-level handles are safe where `matchMedia` is missing (SSR, jsdom);
+there `get()` also returns `defaultMatches`.
 
 ### Vanilla
 

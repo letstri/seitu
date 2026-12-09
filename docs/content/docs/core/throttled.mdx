@@ -4,8 +4,9 @@ description: "Throttles updates from a source to at most once per wait ms (leadi
 ---
 
 ## createThrottled()
-Unsubscribed `get()` reads through; subscribed `get()` returns the
-last emitted value.
+Every emit, trailing included, opens a new `wait` window, and
+an emit is skipped when the value is unchanged (`Object.is`). Unsubscribed
+`get()` reads through; subscribed `get()` returns the last emitted value.
 
 ```ts twoslash
 import { createStore, createThrottled } from 'seitu'

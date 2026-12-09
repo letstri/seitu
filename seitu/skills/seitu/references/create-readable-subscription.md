@@ -82,6 +82,26 @@ const store = createStore(0)
 
 Readable subscription has no set — use createStore or compose Writable separately.
 
+### [HIGH] Mutating the value in place
+
+Wrong:
+
+```ts
+const state = { count: 0 }
+const get = () => state
+state.count++; notify()
+```
+
+Correct:
+
+```ts
+let state = { count: 0 }
+const get = () => state
+state = { ...state, count: state.count + 1 }; notify()
+```
+
+`get()` must return the same reference until the value changes and a new reference when it does. React's `useSubscription` compares references, so in-place mutation never re-renders. Returning a fresh object on every `get()` call (e.g. `() => ({ ...state })`) re-renders in a loop under a reference-only `isEqual` such as `Object.is`; cache the object instead.
+
 ## Source
 
 `src/core/subscription/index.ts`

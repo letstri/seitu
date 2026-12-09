@@ -15,7 +15,9 @@ export interface ThrottledFn<F extends (...args: any[]) => any>
 
 /**
  * Throttled callable that is also a subscribable. First call fires immediately;
- * later calls within `wait` batch into one trailing call.
+ * later calls within `wait` batch into one trailing call, which opens the next
+ * window — so `fn` runs at most once per `wait` ms. A call made from inside
+ * `fn` (or a subscriber) becomes the trailing call.
  *
  * @example
  * ```ts twoslash
@@ -51,24 +53,39 @@ export function createThrottledFn<F extends (...args: any[]) => any>(
     notify()
   }
 
+  // Each call opens a window; calls inside it collapse into one trailing call,
+  // which opens the next window. The window opens before `fn` runs, so a
+  // re-entrant call (from `fn` or a subscriber) becomes the trailing call.
+  const openWindow = () => {
+    timeoutId = setTimeout(() => {
+      timeoutId = undefined
+      const args = trailingArgs
+      if (args) {
+        trailingArgs = undefined
+        openWindow()
+        invoke(args)
+      }
+    }, wait)
+  }
+
   const flush = () => {
     const args = trailingArgs
-    cancel()
-    if (args) {
-      invoke(args)
+    if (!args) {
+      return
     }
+    cancel()
+    invoke(args)
   }
 
   const throttled: ThrottledFn<F> = Object.assign(
     (...args: Parameters<F>) => {
-      if (timeoutId) {
+      if (timeoutId !== undefined) {
         trailingArgs = args
         return
       }
 
+      openWindow()
       invoke(args)
-
-      timeoutId = setTimeout(flush, wait)
     },
     createReadableSubscription(get, subscribe, notify),
     { cancel, flush, pending: () => trailingArgs !== undefined }

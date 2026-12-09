@@ -142,3 +142,22 @@ describe('createSubscription robustness', () => {
     expect(second).toHaveBeenCalledOnce()
   })
 })
+
+describe('createSubscription immediate', () => {
+  it('undoes the subscription when the immediate callback throws', () => {
+    const cleanup = vi.fn()
+    const sub = createSubscription({ onFirstSubscribe: () => cleanup })
+
+    expect(() =>
+      sub.subscribe(
+        () => {
+          throw new Error('boom')
+        },
+        { immediate: true }
+      )
+    ).toThrow('boom')
+
+    expect(sub.size).toBe(0)
+    expect(cleanup).toHaveBeenCalledOnce()
+  })
+})

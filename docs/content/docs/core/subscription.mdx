@@ -7,6 +7,8 @@ description: "Subscribe/notify primitive used by every reactive handle."
 
 - `onFirstSubscribe` attaches on first subscriber and cleans up on last.
 - `notify` calls every subscriber; the first throw is rethrown after the loop.
+- With `{ immediate: true }`, a throwing callback is unsubscribed before the
+  error is rethrown.
 - `size` is the subscriber count.
 
 ```ts twoslash

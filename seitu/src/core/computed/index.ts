@@ -15,6 +15,11 @@ type SourceValues<S extends readonly Source[]> = {
  * source references, so `get()` is stable until a source changes. Subscribers
  * are notified only when the derived value changes (`Object.is`).
  *
+ * While subscribed, a throwing `transform` rethrows from the source's `set()`
+ * (after the new value is stored) — keep `transform` total.
+ *
+ * `getServer` exists when any source has one; sources without it read `get()`.
+ *
  * @example
  * ```ts twoslash
  * import { createComputed, createStore } from 'seitu'
@@ -52,31 +57,36 @@ export function createComputed(
   const evaluate = (values: unknown[]) =>
     transform(isSingle ? values[0] : values)
 
-  let lastInputs: unknown[] | undefined
-  let lastOutput: unknown
+  // `transform` memoized on source values (`Object.is`, so `NaN` stays stable).
+  const memoize = (read: (source: Source) => unknown) => {
+    let lastInputs: unknown[] | undefined
+    let lastOutput: unknown
 
-  const get = () => {
-    // Allocate a new inputs array only once a source has changed.
-    let inputs: unknown[] | undefined
+    return () => {
+      // Allocate a new inputs array only once a source has changed.
+      let inputs: unknown[] | undefined
 
-    for (let i = 0; i < sources.length; i++) {
-      const value = sources[i]!.get()
+      for (let i = 0; i < sources.length; i++) {
+        const value = read(sources[i]!)
+
+        if (inputs) {
+          inputs[i] = value
+        } else if (!lastInputs || !Object.is(value, lastInputs[i])) {
+          inputs = lastInputs ? lastInputs.slice(0, i) : []
+          inputs[i] = value
+        }
+      }
 
       if (inputs) {
-        inputs[i] = value
-      } else if (!lastInputs || value !== lastInputs[i]) {
-        inputs = lastInputs ? lastInputs.slice(0, i) : []
-        inputs[i] = value
+        lastOutput = evaluate(inputs)
+        lastInputs = inputs
       }
-    }
 
-    if (inputs) {
-      lastOutput = evaluate(inputs)
-      lastInputs = inputs
+      return lastOutput
     }
-
-    return lastOutput
   }
+
+  const get = memoize((s) => s.get())
 
   const { subscribe, notify } = createSubscription({
     onFirstSubscribe() {
@@ -100,8 +110,10 @@ export function createComputed(
     },
   })
 
-  const getServer = sources.every((s) => s.getServer)
-    ? () => evaluate(sources.map((s) => s.getServer!()))
+  // Sources without `getServer` read the same on both sides, so fall back to
+  // `get()` per source. Memoized so SSR and hydration share one reference.
+  const getServer = sources.some((s) => s.getServer)
+    ? memoize((s) => (s.getServer ? s.getServer() : s.get()))
     : undefined
 
   return createReadableSubscription(get, subscribe, notify, getServer)

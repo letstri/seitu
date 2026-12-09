@@ -30,7 +30,7 @@ function createSubscription(options?: {
 
 - `onFirstSubscribe` is called when first subscriber is added.
 - Return value of `onFirstSubscribe` is called when last subscriber is removed (cleanup).
-- `subscribe` supports `{ immediate: true }` to fire callback immediately.
+- `subscribe` supports `{ immediate: true }` to fire callback immediately; if that callback throws, it is unsubscribed (and `onFirstSubscribe` cleaned up) before the error is rethrown.
 - Lazy: no setup until first subscriber.
 
 ## Common Mistakes

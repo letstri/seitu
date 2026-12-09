@@ -15,6 +15,8 @@ export interface SubscriptionProps<
 /**
  * Subscribes to a value and passes an accessor to `children` (runs once; call
  * `value()` in JSX). Prefer over the primitive when you want a component API.
+ * Both `value` and `selector` are reactive props: a new `value` handle
+ * re-subscribes, a new `selector` only re-selects.
  *
  * @example Basic usage
  * ```tsx
@@ -62,8 +64,10 @@ export function Subscription<
   S extends Subscribable<any> & Readable<any>,
   R = S['~']['output'],
 >(props: SubscriptionProps<S, R>): JSX.Element {
+  // Read `props.selector` inside the selector so swapping it re-selects
+  // (tracked by the hook's selector memo) without re-subscribing.
   const value = useSubscription<S, R>(() => props.value, {
-    selector: props.selector,
+    selector: (v) => (props.selector ? props.selector(v) : v),
   })
 
   return props.children(value)

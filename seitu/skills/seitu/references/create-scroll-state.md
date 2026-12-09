@@ -26,7 +26,7 @@ scroll.subscribe(state => console.log(state.bottom.reached))
 ## Interface
 
 ```ts
-interface ScrollState extends Subscribable<ScrollStateValue>, Readable<ScrollStateValue> {}
+interface ScrollState extends Subscribable<ScrollStateValue>, ServerReadable<ScrollStateValue> {}
 
 interface ScrollStateValue {
   top: ScrollStateEdge
@@ -40,6 +40,15 @@ interface ScrollStateEdge {
   remaining: number
 }
 ```
+
+`remaining` is clamped to the scroll range (iOS overscroll never goes negative)
+and a sub-pixel leftover (zoom, HiDPI) counts as `0`, so `bottom.reached` is
+reliable at the end. RTL scrollers are mapped to physical `left` / `right`.
+Pass `document.scrollingElement` (or `documentElement` / `body`) to track the
+page: it then listens to `scroll` and `resize` on `window`.
+
+Inner content growth does not fire `scroll` or `ResizeObserver` on the
+scroller; call `scroll['~'].notify()` after it.
 
 ## React usage (callback ref)
 

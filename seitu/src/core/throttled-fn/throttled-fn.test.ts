@@ -89,11 +89,54 @@ describe('createThrottledFn', () => {
     expect(fn).toHaveBeenCalledTimes(2)
     expect(throttled.get()).toBe(2)
 
+    // The trailing call opened a new window, so 3 and 4 collapse into it.
     throttled(3)
     throttled(4)
+    expect(fn).toHaveBeenCalledTimes(2)
     vi.advanceTimersByTime(50)
-    expect(fn).toHaveBeenCalledTimes(4)
+    expect(fn).toHaveBeenCalledTimes(3)
     expect(throttled.get()).toBe(4)
+
+    vi.advanceTimersByTime(50)
+    throttled(5)
+    expect(fn).toHaveBeenCalledTimes(4)
+    expect(throttled.get()).toBe(5)
+  })
+
+  it('never runs twice within one window after a trailing call', () => {
+    const times: number[] = []
+    const start = Date.now()
+    const throttled = createThrottledFn(
+      () => times.push(Date.now() - start),
+      100
+    )
+
+    throttled()
+    vi.advanceTimersByTime(50)
+    throttled()
+    vi.advanceTimersByTime(51)
+    throttled()
+    vi.advanceTimersByTime(200)
+
+    expect(times).toEqual([0, 100, 200])
+  })
+
+  it('turns a re-entrant call into the trailing call', () => {
+    let calls = 0
+    const throttled = createThrottledFn((): number => {
+      calls++
+      if (calls < 50) {
+        throttled()
+      }
+      return calls
+    }, 100)
+
+    throttled()
+    expect(calls).toBe(1)
+    expect(throttled.pending()).toBe(true)
+    vi.advanceTimersByTime(100)
+    expect(calls).toBe(2)
+    throttled.cancel()
   })
 
   it('is callable and subscribable at the same time', () => {

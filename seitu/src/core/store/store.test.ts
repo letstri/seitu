@@ -126,3 +126,13 @@ describe('createStore', () => {
     })
   })
 })
+
+describe('createStore equality', () => {
+  it('does not notify when setting NaN over NaN', () => {
+    const store = createStore(Number.NaN)
+    const callback = vi.fn()
+    store.subscribe(callback)
+    store.set(Number.NaN)
+    expect(callback).not.toHaveBeenCalled()
+  })
+})

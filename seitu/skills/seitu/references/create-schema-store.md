@@ -1,6 +1,6 @@
 # createSchemaStore
 
-Store validated by a Standard Schema. Falls back to `defaultValue` when validation fails.
+Store validated by a Standard Schema. Falls back to `defaultValue` when validation fails. `set()` stores the raw schema *input*; `get()` returns the validated *output* (they differ only for transforming schemas).
 
 ```ts
 import { createSchemaStore } from 'seitu'
@@ -27,7 +27,8 @@ store.subscribe(console.log)
 ## Interface
 
 ```ts
-interface SchemaStore<O> extends Subscribable<O>, Readable<O>, Writable<O, O> {}
+// O = schema output, I = schema input; set(value: I | (prev: O) => I)
+interface SchemaStore<O, I = O> extends Subscribable<O>, Readable<O>, Writable<I, O> {}
 ```
 
 ## Common Mistakes
@@ -79,6 +80,24 @@ createSchemaStore({ schema, defaultValue, onValidationError: repairFn })
 ```
 
 Without a handler, invalid data silently falls back to defaultValue.
+
+### [MEDIUM] Returning the previous output from an updater with a transforming schema
+
+Wrong:
+
+```ts
+const store = createSchemaStore({ schema: z.string().transform(s => s.trim()), defaultValue: '' })
+store.set(prev => prev + '!') // fine here, but with a non-idempotent transform the output is transformed again
+```
+
+Correct:
+
+```ts
+const store = createSchemaStore({ schema: z.string().transform(Number), defaultValue: 0 })
+store.set(prev => String(prev + 1)) // updater gets the output (number), returns an input (string)
+```
+
+The updater's result is validated again, so return a schema input, not the previous output.
 
 ## Source
 

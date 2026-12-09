@@ -1,6 +1,6 @@
 # createThrottledFn
 
-Wraps a plain function. First call fires immediately, subsequent calls within `wait` are batched — only the last fires when interval elapses.
+Wraps a plain function. First call fires immediately, subsequent calls within `wait` are batched — only the last fires when the interval elapses, and that trailing call opens the next window (at most one call per `wait`). A call made from inside `fn` or a subscriber becomes the trailing call instead of recursing.
 
 ```ts
 import { createThrottledFn } from 'seitu'
@@ -23,6 +23,9 @@ function createThrottledFn<F extends (...args: any[]) => any>(fn: F, wait: numbe
 ```ts
 interface ThrottledFn<F> extends Readable<ReturnType<F> | undefined>, Subscribable<ReturnType<F> | undefined> {
   (...args: Parameters<F>): void
+  cancel: () => void      // drop the pending trailing call and reset the window
+  flush: () => void       // run the pending trailing call now; no-op if nothing is pending
+  pending: () => boolean  // a trailing call is queued
 }
 ```
 

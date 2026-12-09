@@ -1,0 +1,17 @@
+```tsx
+import { useSubscription } from 'seitu/react'
+
+import { count } from './store'
+import { theme } from './theme'
+
+export function Counter() {
+  const value = useSubscription(count)
+  const mode = useSubscription(theme)
+
+  return (
+    <button data-theme={mode} onClick={() => count.set((n) => n + 1)}>
+      {value}
+    </button>
+  )
+}
+```

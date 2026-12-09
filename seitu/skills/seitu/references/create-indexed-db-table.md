@@ -48,7 +48,7 @@ open.subscribe((rows) => {})
 
 | Option | Type | Description |
 | --- | --- | --- |
-| `schema` | `StandardSchema` | Row schema. Validated on `put` (rejects) and on read (drops/repairs) |
+| `schema` | `StandardSchema` | Row schema. Validated on `put` (rejects) and again on every read of the stored output (drops/repairs) |
 | `onValidationError?` | `({ issues, value }) => void \| Row` | Read-side repair hook. Return a row to keep it, nothing to drop it |
 | `keyPath?` | `keyof Row \| \`${keyof Row}.${string}\` \| ...[]` | Primary key path. Must name a schema field that can hold a key. Omit for out-of-line keys (pass `key` to `put`) |
 | `autoIncrement?` | `boolean` | Key generator |
@@ -183,6 +183,29 @@ createIndexedDbTable({ keyPath: 'id', schema: todo })
 ```
 
 Storage is for a handful of settings-like values. Rows go in a table.
+
+### [HIGH] A transforming schema that rejects its own output
+
+`put` stores the schema's **output**, and every read validates that stored value again. A one-way transform drops every row it wrote on read.
+
+Wrong:
+
+```ts
+schema: z.object({ id: z.string(), tags: z.string().transform((s) => s.split(',')) })
+await todos.put({ id: '1', tags: 'a,b' })
+await todos.getAll() // [] — stored `tags` is an array, the schema wants a string
+```
+
+Correct:
+
+```ts
+schema: z.object({
+  id: z.string(),
+  tags: z.union([z.array(z.string()), z.string()]).transform((v) => (typeof v === 'string' ? v.split(',') : v)),
+})
+```
+
+Make transforms idempotent (accept input and output), or transform before `put` and keep the schema plain.
 
 ### [MEDIUM] Boolean index keys
 

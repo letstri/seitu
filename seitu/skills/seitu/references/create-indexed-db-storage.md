@@ -28,7 +28,8 @@ await session.clear()
 
 ## Key differences from WebStorage
 
-- `set()` and `clear()` return `Promise<void>` (never rejects).
+- `set()` and `clear()` return `Promise<void>` (never rejects). One call is one transaction; if it fails nothing lands, it is `console.warn`ed, and the cache is re-read from IndexedDB before the promise resolves (keys written since keep their values).
+- A subscriber that throws is reported with `reportError`; it never stops the write or makes `set` throw.
 - No `ready` on the handle: `db.ready` resolves after initial hydration.
 - Cross-tab sync via `BroadcastChannel` (while subscribed).
 - Factory returns a definition, not a handle. `createIndexedDb` owns the connection, creates the store, builds the handle.

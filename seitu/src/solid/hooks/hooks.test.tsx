@@ -1,10 +1,13 @@
 /** @jsxImportSource solid-js */
 import { cleanup, render, renderHook, waitFor } from '@solidjs/testing-library'
-import { createEffect, createSignal } from 'solid-js'
+import { createEffect, createMemo, createSignal } from 'solid-js'
+import { getNextElement, hydrate, insert, template } from 'solid-js/web'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as z from 'zod'
 
+import { createDebouncedFn } from '../../core/debounced-fn'
 import { createStore } from '../../core/store'
+import { createThrottledFn } from '../../core/throttled-fn'
 import { createMediaQuery } from '../../web/media-query'
 /** @jsxImportSource solid-js */
 import type { WebStorage } from '../../web/web-storage'
@@ -355,5 +358,189 @@ describe('createMediaQuery', () => {
     await waitFor(() => expect(result()).toBe(false))
 
     window.matchMedia = originalMatchMedia
+  })
+})
+
+function createTestSource<T>(initial: T, server?: T) {
+  let value = initial
+  const listeners = new Set<(value: T) => any>()
+  const notify = () => {
+    for (const cb of listeners) cb(value)
+  }
+  const subscribe = vi.fn((cb: (value: T) => any) => {
+    listeners.add(cb)
+    return () => {
+      listeners.delete(cb)
+    }
+  })
+  return {
+    get: () => value,
+    ...(server === undefined ? {} : { getServer: () => server }),
+    subscribe,
+    set(next: T) {
+      value = next
+      notify()
+    },
+    '~': { notify, output: null as unknown as T },
+  }
+}
+
+describe('useSubscription with callable handles', () => {
+  it('should treat a debounced fn handle as a source, not a getter', async () => {
+    vi.useFakeTimers()
+    try {
+      const inner = vi.fn((x: number) => x * 2)
+      const debounced = createDebouncedFn(inner, 50)
+
+      const { result } = renderHook(() => useSubscription(debounced))
+      expect(inner).not.toHaveBeenCalled()
+      expect(result()).toBeUndefined()
+
+      debounced(21)
+      vi.advanceTimersByTime(50)
+      expect(inner).toHaveBeenCalledOnce()
+      expect(result()).toBe(42)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('should treat a throttled fn handle as a source, not a getter', () => {
+    const inner = vi.fn((x: number) => x + 1)
+    const throttled = createThrottledFn(inner, 50)
+
+    const { result } = renderHook(() =>
+      useSubscription(throttled, { selector: (v) => v ?? -1 })
+    )
+    expect(inner).not.toHaveBeenCalled()
+    expect(result()).toBe(-1)
+
+    throttled(1)
+    expect(result()).toBe(2)
+  })
+
+  it('should accept a getter returning a callable handle', () => {
+    const inner = vi.fn((x: number) => x)
+    const debounced = createDebouncedFn(inner, 0)
+
+    const { result } = renderHook(() => useSubscription(() => debounced))
+    expect(inner).not.toHaveBeenCalled()
+    expect(result()).toBeUndefined()
+
+    debounced.flush()
+    expect(inner).not.toHaveBeenCalled()
+  })
+})
+
+describe('useSubscription subscription stability', () => {
+  it('should re-select without re-subscribing when a selector signal changes', () => {
+    const source = createTestSource(2)
+    const [factor, setFactor] = createSignal(10)
+
+    const { result } = renderHook(() =>
+      useSubscription(source, { selector: (v) => v * factor() })
+    )
+    expect(result()).toBe(20)
+    expect(source.subscribe).toHaveBeenCalledOnce()
+
+    setFactor(100)
+    expect(result()).toBe(200)
+    setFactor(1000)
+    expect(result()).toBe(2000)
+    expect(source.subscribe).toHaveBeenCalledOnce()
+
+    source.set(3)
+    expect(result()).toBe(3000)
+    expect(source.subscribe).toHaveBeenCalledOnce()
+  })
+
+  it('should not re-subscribe when a getter memo returns the same handle', () => {
+    const source = createTestSource(1)
+    const [tick, setTick] = createSignal(0)
+
+    const { result } = renderHook(() => {
+      const handle = createMemo(() => {
+        tick()
+        return source
+      })
+      return useSubscription(() => handle())
+    })
+    expect(result()).toBe(1)
+
+    setTick(1)
+    setTick(2)
+    expect(source.subscribe).toHaveBeenCalledOnce()
+
+    source.set(5)
+    expect(result()).toBe(5)
+  })
+
+  it('should not re-subscribe when a getter reads a signal but returns the same handle', () => {
+    const source = createTestSource(1)
+    const [tick, setTick] = createSignal(0)
+
+    renderHook(() =>
+      useSubscription(() => {
+        tick()
+        return source
+      })
+    )
+    setTick(1)
+    setTick(2)
+    expect(source.subscribe).toHaveBeenCalledOnce()
+  })
+})
+
+describe('useSubscription SSR / hydration', () => {
+  it('should start from get(), not getServer(), on a plain client render', () => {
+    const source = createTestSource(5, 0)
+    const seen: number[] = []
+
+    renderHook(() => {
+      const value = useSubscription(source)
+      createEffect(() => seen.push(value()))
+      return value
+    })
+    expect(seen).toEqual([5])
+  })
+
+  it('should hydrate from getServer() and then switch to get()', async () => {
+    const source = createTestSource(5, 0)
+    const renderedWith: number[] = []
+    const tmpl = template('<span id=v>')
+
+    // Hand-written equivalent of `<span id="v">{v()}</span>` compiled with
+    // `hydratable: true` (the test build compiles JSX without hydration).
+    function App() {
+      const v = useSubscription(source)
+      renderedWith.push(v())
+      const el = getNextElement(tmpl)
+      insert(el, v)
+      return el
+    }
+
+    const container = document.createElement('div')
+    // What `renderToString` emits for <App /> when getServer() returns 0.
+    container.innerHTML = '<span data-hk="0" id="v">0</span>'
+    document.body.append(container)
+    const g = globalThis as { _$HY?: unknown }
+    g._$HY = { events: [], completed: new WeakSet(), r: {}, fe() {} }
+
+    const dispose = hydrate(() => App(), container)
+    try {
+      // Hydration render matched the server HTML...
+      expect(renderedWith).toEqual([0])
+      // ...then the client value replaces it (previously stuck at '0').
+      await waitFor(() =>
+        expect(container.querySelector('#v')).toHaveTextContent('5')
+      )
+
+      source.set(7)
+      expect(container.querySelector('#v')).toHaveTextContent('7')
+    } finally {
+      dispose()
+      container.remove()
+      delete g._$HY
+    }
   })
 })

@@ -5,11 +5,17 @@ description: "Subscribe to a reactive value."
 
 ## useSubscription()
 Pass a handle or a factory (run once; recreated
-when `deps` change).
+when `deps` change). Callable handles such as `createDebouncedFn` and
+`createThrottledFn` are handles, not factories. Keep `deps` the same length
+on every render.
 
 Sources with `getServer` (every `seitu/web` handle) use it for SSR and
-hydration; others use `get()`. `getSnapshot` skips selector/equality when
-source, selector, and version are unchanged — keep `selector` stable.
+hydration; others use `get()`. `get()` must return the same reference until
+the value changes, and a new one when it does: a source that mutates its
+value in place and calls `notify()` won't re-render. A stable `selector`
+runs only when `get()` returns a new reference; an inline one also runs once
+per render. `isEqual` (default `deepEqual`) keeps the previous selection when
+the next one is equal.
 Factories run during render (twice under StrictMode); keep them cheap and
 create long-lived resources at module scope.
 

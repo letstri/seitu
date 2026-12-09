@@ -184,3 +184,20 @@ describe('createDebounced cancel/flush', () => {
     expect(debounced.getServer?.()).toBe(-1)
   })
 })
+
+describe('createDebounced settling', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  it('skips the emit when the source settled back on the emitted value', () => {
+    const store = createStore(0)
+    const debounced = createDebounced(store, 100)
+    const callback = vi.fn()
+    debounced.subscribe(callback)
+
+    store.set(1)
+    store.set(0)
+    vi.advanceTimersByTime(100)
+    expect(callback).not.toHaveBeenCalled()
+  })
+})

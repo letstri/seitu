@@ -8,6 +8,11 @@ description: "Derives a subscription from one source or many."
 source references, so `get()` is stable until a source changes. Subscribers
 are notified only when the derived value changes (`Object.is`).
 
+While subscribed, a throwing `transform` rethrows from the source's `set()`
+(after the new value is stored) — keep `transform` total.
+
+`getServer` exists when any source has one; sources without it read `get()`.
+
 ```ts twoslash
 import { createComputed, createStore } from 'seitu'
 

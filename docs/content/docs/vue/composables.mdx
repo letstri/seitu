@@ -4,7 +4,14 @@ description: "Subscribe to a reactive value."
 ---
 
 ## useSubscription()
-Pass a handle or a ref/getter that returns one.
+Pass a handle or a ref/getter that returns one;
+a new handle from the ref/getter re-subscribes. Callable handles
+(`createDebouncedFn`, `createThrottledFn`) are used as-is, never invoked.
+
+Sources with `getServer` (every `seitu/web` handle) use it during SSR and the
+hydrating render, then switch to `get()` after mount. Plain client mounts read
+`get()` immediately. Call inside a component setup, `effectScope()`, or a
+Pinia setup store so the subscription is released with the scope.
 
 ### Inline subscription
 
@@ -65,5 +72,26 @@ const count = useSubscription(sessionStorage, { selector: v => v.count })
 
 <template>
   <div>{{ count }}</div>
+</template>
+```
+
+### Reactive selector
+
+```vue
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import { createStore } from 'seitu'
+import { useSubscription } from 'seitu/vue'
+
+const store = createStore({ a: 1, b: 2 })
+const key = ref<'a' | 'b'>('a')
+
+// `selector` may be a ref/computed holding the function; `isEqual` is read once.
+const selector = computed(() => (state: { a: number, b: number }) => state[key.value])
+const value = useSubscription(store, { selector })
+</script>
+
+<template>
+  <button @click="key = key === 'a' ? 'b' : 'a'">{{ value }}</button>
 </template>
 ```

@@ -155,6 +155,39 @@ describe('createIndexedDbTable', () => {
       })
     })
 
+    it('re-validates stored rows on read, so a transform must accept its own output', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const make = (schema: z.ZodType<{ id: string; tags: string[] }>) =>
+        createIndexedDb({
+          name: 'transform',
+          stores: { t: createIndexedDbTable({ keyPath: 'id', schema }) },
+        }).stores.t
+
+      // Input is a comma string, output an array: the stored array fails.
+      const oneWay = make(
+        z.object({
+          id: z.string(),
+          tags: z.string().transform((value) => value.split(',')),
+        }) as never
+      )
+      await oneWay.put({ id: '1', tags: 'a,b' as never })
+      expect(await oneWay.getAll()).toEqual([])
+
+      // Accepting both shapes keeps the row.
+      const idempotent = make(
+        z.object({
+          id: z.string(),
+          tags: z
+            .union([z.array(z.string()), z.string()])
+            .transform((value) =>
+              typeof value === 'string' ? value.split(',') : value
+            ),
+        }) as never
+      )
+      expect(await idempotent.getAll()).toEqual([{ id: '1', tags: ['a', 'b'] }])
+      warn.mockRestore()
+    })
+
     it('drops rows that fail validation on read and lets onValidationError repair them', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const loose = createIndexedDb({
@@ -453,6 +486,81 @@ describe('createIndexedDbTable', () => {
       query.subscribe(listener)
       await b.put(rows[0]!)
       await vi.waitFor(() => expect(listener).toHaveBeenCalledWith([rows[0]]))
+    })
+  })
+
+  describe('atomic writes', () => {
+    const loose = () =>
+      createIndexedDb({
+        name: 'loose',
+        stores: {
+          t: createIndexedDbTable({
+            keyPath: 'id',
+            schema: z.object({ id: z.any() }).loose(),
+          }),
+        },
+      }).stores.t
+
+    it('writes nothing from a batch put when one row has an invalid key', async () => {
+      const t = loose()
+      await expect(t.put([{ id: 'a' }, { id: {} }])).rejects.toMatchObject({
+        name: 'DataError',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(await t.getAll()).toEqual([])
+    })
+
+    it('writes nothing from a batch put when one row cannot be cloned', async () => {
+      const t = loose()
+      await expect(
+        t.put([{ id: 'a' }, { id: 'b', fn: () => 1 }])
+      ).rejects.toMatchObject({ name: 'DataCloneError' })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(await t.getAll()).toEqual([])
+    })
+
+    it('deletes nothing from a batch delete when one key is invalid', async () => {
+      const t = loose()
+      await t.put([{ id: 'a' }, { id: 'b' }])
+      await expect(t.delete(['a', {} as never])).rejects.toMatchObject({
+        name: 'DataError',
+      })
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(await t.getAllKeys()).toEqual(['a', 'b'])
+    })
+
+    it('does not notify after a failed batch', async () => {
+      const t = loose()
+      const listener = vi.fn()
+      t['~'].subscribe(listener)
+      await expect(t.put([{ id: 'a' }, { id: {} }])).rejects.toMatchObject({
+        name: 'DataError',
+      })
+      expect(listener).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('subscriber errors', () => {
+    it('resolves a committed put, broadcasts, and reports the error', async () => {
+      const report = vi.fn()
+      vi.stubGlobal('reportError', report)
+      const a = createTodos()
+      const b = createTodos()
+      const other = b.query((t) => t.getAll(), { initial: [] as Todo[] })
+      await other.ready
+      const otherListener = vi.fn()
+      other.subscribe(otherListener)
+
+      const boom = new Error('boom')
+      a['~'].subscribe(() => {
+        throw boom
+      })
+      await expect(a.put(rows[0]!)).resolves.toBeUndefined()
+      expect(report).toHaveBeenCalledWith(boom)
+      expect(await a.getAll()).toEqual([rows[0]])
+      await vi.waitFor(() =>
+        expect(otherListener).toHaveBeenCalledWith([rows[0]])
+      )
     })
   })
 

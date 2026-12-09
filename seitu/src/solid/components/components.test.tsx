@@ -1,10 +1,11 @@
 /** @jsxImportSource solid-js */
 import { cleanup, render, waitFor } from '@solidjs/testing-library'
-import { createEffect } from 'solid-js'
-import { afterEach, describe, expect, it } from 'vitest'
+import { createEffect, createSignal } from 'solid-js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as z from 'zod'
 
 import { createWebStorage } from '../../web/web-storage'
+import type { WebStorageValue } from '../../web/web-storage-value'
 import { createWebStorageValue } from '../../web/web-storage-value'
 import { Subscription } from './index'
 import '@testing-library/jest-dom/vitest'
@@ -118,6 +119,71 @@ describe('subscription', () => {
       await Promise.resolve()
       expect(getByTestId('subscription-value')).toHaveTextContent('0')
       expect(runs).toBe(1)
+    })
+  })
+
+  describe('reactive props', () => {
+    it('should re-select when the selector prop changes, without re-subscribing', async () => {
+      const storage = createWebStorage({
+        type: 'sessionStorage',
+        schemas: { count: z.number(), name: z.string() },
+        defaultValues: { count: 3, name: 'seitu' },
+      })
+      const subscribe = vi.spyOn(storage, 'subscribe')
+      const [selector, setSelector] = createSignal<
+        (v: { count: number; name: string }) => string | number
+      >((v) => v.count)
+
+      const { getByTestId } = render(() => (
+        <Subscription value={storage} selector={selector()}>
+          {(value) => <span data-testid="subscription-value">{value()}</span>}
+        </Subscription>
+      ))
+      expect(getByTestId('subscription-value')).toHaveTextContent('3')
+
+      setSelector(() => (v: { count: number; name: string }) => v.name)
+      await waitFor(() =>
+        expect(getByTestId('subscription-value')).toHaveTextContent('seitu')
+      )
+      expect(subscribe).toHaveBeenCalledOnce()
+    })
+
+    it('should switch to a new source when the value prop changes', async () => {
+      const storageA = createWebStorageValue({
+        type: 'sessionStorage',
+        schema: z.number(),
+        key: `${TEST_KEY}-a`,
+        defaultValue: 1,
+      })
+      const storageB = createWebStorageValue({
+        type: 'sessionStorage',
+        schema: z.number(),
+        key: `${TEST_KEY}-b`,
+        defaultValue: 2,
+      })
+      const [current, setCurrent] =
+        createSignal<WebStorageValue<number>>(storageA)
+
+      const { getByTestId } = render(() => (
+        <Subscription value={current()}>
+          {(value) => <span data-testid="subscription-value">{value()}</span>}
+        </Subscription>
+      ))
+      expect(getByTestId('subscription-value')).toHaveTextContent('1')
+
+      setCurrent(storageB)
+      await waitFor(() =>
+        expect(getByTestId('subscription-value')).toHaveTextContent('2')
+      )
+
+      storageA.set(10)
+      await Promise.resolve()
+      expect(getByTestId('subscription-value')).toHaveTextContent('2')
+
+      storageB.set(20)
+      await waitFor(() =>
+        expect(getByTestId('subscription-value')).toHaveTextContent('20')
+      )
     })
   })
 })

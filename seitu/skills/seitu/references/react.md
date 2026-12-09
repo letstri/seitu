@@ -60,8 +60,30 @@ function UserStorage({ userId }: { userId: string }) {
 | Option | Type | Description |
 |--------|------|-------------|
 | `selector?` | `(value) => R` | Derive subset; re-render only when it changes |
-| `deps?` | `DependencyList` | Re-create factory subscription when deps change |
+| `deps?` | `DependencyList` | Re-create factory subscription when deps change. Keep the length constant across renders |
 | `isEqual?` | `(prev, next) => boolean` | Custom equality (default: `deepEqual`) |
+
+### Callable handles are handles, not factories
+
+`createDebouncedFn` / `createThrottledFn` return functions that are also subscribable. Pass them directly; `useSubscription` detects `subscribe` and won't call them as a factory.
+
+```tsx
+const search = createDebouncedFn((q: string) => fetchResults(q), 300)
+
+function Results() {
+  const results = useSubscription(search)
+  // ...
+}
+```
+
+### Source contract: immutable snapshots
+
+`get()` must return the same reference until the value changes and a new reference when it does. Built-in primitives already do. For custom sources (`createReadableSubscription`):
+
+- Mutating the value in place and calling `notify()` does not re-render — replace the object instead.
+- Returning a fresh object from every `get()` call works with the default `deepEqual`, but loops ("Maximum update depth exceeded") with `isEqual: Object.is`. Cache the object.
+
+Selectors and `isEqual` are bound to the render that passed them, so an inline selector is fine: it never resubscribes and runs once per render plus once per new `get()` reference. A stable (module-level or `useCallback`) selector skips the per-render call.
 
 ## Subscription (render-prop component)
 
@@ -125,6 +147,22 @@ useSubscription(() => createWebStorageValue({ key: userId, ... }), { deps: [user
 ```
 
 Factory runs once unless deps array changes. Same applies to a `Subscription` inline source — key it or pass deps.
+
+### [HIGH] Changing the length of deps
+
+Wrong:
+
+```ts
+useSubscription(factory, { deps: ids })   // ids.length changes between renders
+```
+
+Correct:
+
+```ts
+useSubscription(factory, { deps: [ids.join(',')] })
+```
+
+`deps` is a React dependency list; its length must stay constant.
 
 ### [HIGH] Using useEffect to subscribe manually
 

@@ -30,7 +30,7 @@ export function createStore<T>(initial: T): Store<T> {
     set: (value) => {
       const next =
         typeof value === 'function' ? (value as (prev: T) => T)(state) : value
-      if (next === state) {
+      if (Object.is(next, state)) {
         return
       }
       state = next

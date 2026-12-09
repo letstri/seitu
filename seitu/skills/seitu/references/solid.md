@@ -55,12 +55,37 @@ const count = useSubscription(storage, { selector: v => v.count })
 // count() only changes when the selected value changes
 ```
 
+The selector runs in its own memo: signals it reads re-run the selector **without** re-subscribing to the source. Only a getter that returns a *different* handle re-subscribes.
+
+```tsx
+const [field, setField] = createSignal<'count' | 'name'>('count')
+const selected = useSubscription(storage, { selector: v => v[field()] })
+// setField('name') re-selects; the storage subscription is kept
+```
+
+### Callable handles (`createDebouncedFn` / `createThrottledFn`)
+
+These handles are functions *and* subscribable. Pass them directly — `useSubscription` detects `subscribe` and never calls the handle as a getter.
+
+```tsx
+const search = createDebouncedFn((q: string) => q.trim(), 300)
+const query = useSubscription(search) // query() is the last debounced result
+```
+
+### SSR and hydration
+
+On the server and while hydrating, the first value comes from `getServer()` (every `seitu/web` handle has one; falls back to `get()`), with the selector applied, so the hydrated DOM matches the server HTML. After hydration the subscription switches to `get()`. Plain client renders start from `get()` directly (no flash).
+
+### Immutable snapshots
+
+The default `isEqual` is `deepEqual`, which compares the previous and next value. Custom sources must return a **new reference** from `get()` when the value changes — mutating the same object in place makes `prev` and `next` identical and the update is swallowed. Built-in stores already follow this.
+
 ### Options
 
 | Option | Type | Description |
 |--------|------|-------------|
 | `selector?` | `(value) => R` | Derive subset; the accessor updates only when it changes |
-| `isEqual?` | `(prev, next) => boolean` | Custom equality (default: `deepEqual`) |
+| `isEqual?` | `(prev, next) => boolean` | Custom equality (default: `deepEqual`; `get()` must return a new reference on change) |
 
 ### Returns
 
@@ -87,8 +112,8 @@ import { Subscription } from 'seitu/solid'
 
 | Prop | Type | Description |
 |------|------|-------------|
-| `value` | `Subscribable & Readable` | The reactive source |
-| `selector?` | `(value) => R` | Optional selector for granular updates |
+| `value` | `Subscribable & Readable` | The reactive source (a new handle re-subscribes) |
+| `selector?` | `(value) => R` | Optional selector for granular updates (reactive: swapping it re-selects without re-subscribing) |
 | `children` | `(value: Accessor<R>) => JSX.Element` | Render function receiving an accessor |
 
 ## Common Mistakes

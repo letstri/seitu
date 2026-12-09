@@ -1,35 +1,26 @@
-import { GithubInfo } from 'fumadocs-ui/components/github-info'
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared'
-import { BookOpenIcon } from 'lucide-react'
 
-export const gitConfig = {
-  user: 'letstri',
-  repo: 'seitu',
-  branch: 'main',
-}
+import { Logo } from '@/components/icons'
 
-export const githubUrl = `https://github.com/${gitConfig.user}/${gitConfig.repo}`
+import { appName, docsRoute, githubUrl } from './shared'
 
 export function baseOptions(): BaseLayoutProps {
   return {
-    nav: {
-      title: 'Seitu',
-      transparentMode: 'top',
-    },
-    links: [
-      {
-        icon: <BookOpenIcon />,
-        text: 'Documentation',
-        url: '/docs',
-        active: 'nested-url',
-      },
-      {
-        type: 'custom',
-        children: <GithubInfo owner={gitConfig.user} repo={gitConfig.repo} />,
-        secondary: true,
-        on: 'menu',
-      },
-    ],
     githubUrl,
+    nav: {
+      title: (
+        <>
+          <Logo className="text-fd-primary size-5" />
+          <span className="font-semibold tracking-tight">{appName}</span>
+        </>
+      ),
+    },
+  }
+}
+
+export function homeOptions(): BaseLayoutProps {
+  return {
+    ...baseOptions(),
+    links: [{ text: 'Documentation', url: docsRoute, active: 'nested-url' }],
   }
 }

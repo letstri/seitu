@@ -4,10 +4,11 @@ description: "Tracks an element's width and height through ResizeObserver."
 ---
 
 ## createElementSize()
-Sizes ignore CSS transforms. A null element and the server snapshot are
-`0 × 0`. `box` picks `'border-box'` (default) or `'content-box'`. The element
-getter is resolved on first subscribe; recreate the handle if the element
-identity changes (React: `deps`).
+Sizes ignore
+CSS transforms. A null element, a hidden or inline element, and the server
+snapshot are `0 × 0`. While subscribed, `get()` returns the observer's last
+measurement; otherwise it measures from computed style (non-root SVG
+elements use `getBBox()`).
 
 ### Vanilla
 

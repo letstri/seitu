@@ -1,8 +1,9 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import * as React from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as z from 'zod'
 
+import { createDebouncedFn } from '../../core/debounced-fn'
 import { createWebStorage } from '../../web/web-storage'
 import { createWebStorageValue } from '../../web/web-storage-value'
 import { Subscription } from './index'
@@ -116,5 +117,33 @@ describe('subscription', () => {
       expect(screen.getByTestId('subscription-value').textContent).toBe('0')
       expect(renders).toBe(1)
     })
+  })
+
+  it('accepts a debounced fn handle as `value`', () => {
+    vi.useFakeTimers()
+    try {
+      const fn = vi.fn((n: number) => n * 2)
+      const debounced = createDebouncedFn(fn, 300)
+
+      render(
+        <Subscription value={debounced}>
+          {(value) => (
+            <span data-testid="subscription-value">{String(value)}</span>
+          )}
+        </Subscription>
+      )
+      expect(fn).not.toHaveBeenCalled()
+      expect(screen.getByTestId('subscription-value').textContent).toBe(
+        'undefined'
+      )
+
+      act(() => {
+        debounced(21)
+        vi.advanceTimersByTime(300)
+      })
+      expect(screen.getByTestId('subscription-value').textContent).toBe('42')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

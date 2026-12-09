@@ -7,7 +7,10 @@ description: "Tracks an element's scroll position relative to each edge."
 Notifies on
 `scroll` and `ResizeObserver` (not inner content growth — call `'~'.notify()`
 after that). The element getter is resolved on first subscribe; recreate the
-handle if the element identity changes (React: `deps`).
+handle if the element identity changes (React: `deps`). Pass
+`document.scrollingElement` to track the page. RTL scrollers are mapped to
+physical `left`/`right`, overscroll is clamped to the scroll range, and a
+sub-pixel `remaining` (zoom, HiDPI) counts as `0`.
 
 ### Vanilla
 
