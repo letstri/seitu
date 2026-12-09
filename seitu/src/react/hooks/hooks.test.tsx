@@ -9,8 +9,13 @@ import * as React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as z from 'zod'
 
+import { createDebouncedFn } from '../../core/debounced-fn'
 import { createStore } from '../../core/store'
-import { createSubscription } from '../../core/subscription'
+import {
+  createReadableSubscription,
+  createSubscription,
+} from '../../core/subscription'
+import { createThrottledFn } from '../../core/throttled-fn'
 import { createCookieValue } from '../../web/cookie-value'
 import { createMediaQuery } from '../../web/media-query'
 import { createScrollState } from '../../web/scroll-state'
@@ -696,7 +701,9 @@ describe('useSubscription hydration', () => {
     document.cookie = `hydrate-lang=; Path=/; Max-Age=0; Expires=${new Date(0).toUTCString()}`
   })
 
-  it('applies the selector to the server snapshot', () => {
+  it('applies the selector to the server snapshot during SSR and hydration', async () => {
+    const { hydrateRoot } = await import('react-dom/client')
+    const { renderToString } = await import('react-dom/server')
     const storage = createWebStorage({
       type: 'localStorage',
       schemas: { count: z.number(), name: z.string() },
@@ -704,11 +711,35 @@ describe('useSubscription hydration', () => {
     })
     storage.set({ count: 2, name: 'client' })
 
-    const { result } = renderHook(() =>
-      useSubscription(storage, { selector: (s) => s.name })
+    function App() {
+      const name = useSubscription(storage, { selector: (s) => s.name })
+      return <span data-testid="name">{name}</span>
+    }
+
+    // `getServerSnapshot` drives both renderToString and the hydration pass.
+    const html = renderToString(<App />)
+    expect(html).toContain('>ssr<')
+
+    const container = document.createElement('div')
+    container.innerHTML = html
+    document.body.append(container)
+
+    const errors: unknown[] = []
+    let root: ReturnType<typeof hydrateRoot> | undefined
+    await act(async () => {
+      root = hydrateRoot(container, <App />, {
+        onRecoverableError: (e) => errors.push(e),
+      })
+    })
+
+    expect(errors).toEqual([])
+    expect(container.querySelector('[data-testid="name"]')!.textContent).toBe(
+      'client'
     )
-    expect(result.current).toBe('client')
-    expect(storage.getServer().name).toBe('ssr')
+
+    await act(async () => root?.unmount())
+    container.remove()
+    window.localStorage.clear()
   })
 })
 
@@ -745,30 +776,6 @@ describe('useSubscription snapshot fast path', () => {
 
     rerender({ index: 2 })
     expect(result.current).toBe('c')
-  })
-
-  it('recomputes after a notification even when the source keeps the same reference', () => {
-    const state = { count: 1 }
-    const { subscribe, notify } = createSubscription()
-    const mutable = {
-      get: () => state,
-      subscribe: (
-        cb: (value: typeof state) => any,
-        opts?: { immediate?: boolean }
-      ) => subscribe(() => cb(state), opts),
-      '~': { output: state, notify },
-    }
-
-    const { result } = renderHook(() =>
-      useSubscription(mutable, { selector: (s) => s.count })
-    )
-    expect(result.current).toBe(1)
-
-    act(() => {
-      state.count = 2
-      notify()
-    })
-    expect(result.current).toBe(2)
   })
 
   it('keeps snapshot identity when the selector returns an equal object', () => {
@@ -832,5 +839,224 @@ describe('useSubscription snapshot fast path', () => {
       act(() => scrollTo(screen.getByTestId('box'), 0))
       expect(screen.getByTestId('top').textContent).toBe('true')
     })
+  })
+})
+
+describe('useSubscription with callable handles', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('treats a debounced fn passed directly as a handle, not a factory', () => {
+    vi.useFakeTimers()
+    const fn = vi.fn((n: number) => n * 2)
+    const debounced = createDebouncedFn(fn, 300)
+
+    const { result } = renderHook(() => useSubscription(debounced))
+    expect(result.current).toBeUndefined()
+    expect(fn).not.toHaveBeenCalled()
+
+    act(() => {
+      debounced(2)
+      vi.advanceTimersByTime(300)
+    })
+    expect(fn).toHaveBeenCalledOnce()
+    expect(result.current).toBe(4)
+  })
+
+  it('treats a throttled fn passed directly as a handle, not a factory', () => {
+    vi.useFakeTimers()
+    const fn = vi.fn((n: number) => n + 1)
+    const throttled = createThrottledFn(fn, 300)
+
+    const { result } = renderHook(() => useSubscription(throttled))
+    expect(result.current).toBeUndefined()
+    expect(fn).not.toHaveBeenCalled()
+
+    act(() => throttled(1))
+    expect(result.current).toBe(2)
+
+    act(() => {
+      throttled(5)
+      vi.advanceTimersByTime(300)
+    })
+    expect(result.current).toBe(6)
+  })
+})
+
+describe('useSubscription concurrent rendering', () => {
+  it('keeps reading the committed source while a transition to another source is suspended', async () => {
+    const storeA = createStore(0)
+    const storeB = createStore(0)
+    const never = new Promise<never>(() => {})
+    let setSource!: (s: typeof storeA) => void
+
+    function Suspender({ source }: { source: typeof storeA }) {
+      if (source === storeB) {
+        React.use(never)
+      }
+      return null
+    }
+
+    function Reader({ source }: { source: typeof storeA }) {
+      const value = useSubscription(source)
+      return <span data-testid="value">{value}</span>
+    }
+
+    function App() {
+      const [source, set] = React.useState(storeA)
+      React.useEffect(() => {
+        setSource = set
+      }, [set])
+      return (
+        <>
+          <Reader source={source} />
+          <React.Suspense fallback="loading">
+            <Suspender source={source} />
+          </React.Suspense>
+        </>
+      )
+    }
+
+    render(<App />)
+    expect(screen.getByTestId('value').textContent).toBe('0')
+
+    await act(async () => {
+      React.startTransition(() => setSource(storeB))
+    })
+    // The transition suspends and never commits; storeA is still on screen.
+    expect(screen.getByTestId('value').textContent).toBe('0')
+
+    await act(async () => storeA.set(1))
+    expect(screen.getByTestId('value').textContent).toBe('1')
+  })
+
+  it('keeps reading the committed selector while a transition to another selector is suspended', async () => {
+    const store = createStore({ a: 0, b: 0 })
+    const never = new Promise<never>(() => {})
+    let setKey!: (k: 'a' | 'b') => void
+
+    function Suspender({ k }: { k: 'a' | 'b' }) {
+      if (k === 'b') {
+        React.use(never)
+      }
+      return null
+    }
+
+    const selectors = {
+      a: (s: { a: number; b: number }) => s.a,
+      b: (s: { a: number; b: number }) => s.b,
+    }
+
+    function Reader({ k }: { k: 'a' | 'b' }) {
+      const value = useSubscription(store, { selector: selectors[k] })
+      return <span data-testid="value">{value}</span>
+    }
+
+    function App() {
+      const [k, set] = React.useState<'a' | 'b'>('a')
+      React.useEffect(() => {
+        setKey = set
+      }, [set])
+      return (
+        <>
+          <Reader k={k} />
+          <React.Suspense fallback="loading">
+            <Suspender k={k} />
+          </React.Suspense>
+        </>
+      )
+    }
+
+    render(<App />)
+    expect(screen.getByTestId('value').textContent).toBe('0')
+
+    await act(async () => {
+      React.startTransition(() => setKey('b'))
+    })
+    expect(screen.getByTestId('value').textContent).toBe('0')
+
+    await act(async () => store.set({ a: 1, b: 0 }))
+    expect(screen.getByTestId('value').textContent).toBe('1')
+  })
+
+  it('does not loop or resubscribe with an inline selector', () => {
+    const store = createStore({ count: 0 })
+    const subscribe = vi.spyOn(store, 'subscribe')
+    let renders = 0
+
+    function Inline() {
+      renders++
+      const value = useSubscription(store, {
+        selector: (s) => ({ doubled: s.count * 2 }),
+      })
+      return <span data-testid="value">{value.doubled}</span>
+    }
+
+    const { rerender } = render(<Inline />)
+    rerender(<Inline />)
+    rerender(<Inline />)
+    expect(renders).toBe(3)
+    expect(subscribe).toHaveBeenCalledOnce()
+
+    act(() => store.set({ count: 2 }))
+    expect(screen.getByTestId('value').textContent).toBe('4')
+    expect(subscribe).toHaveBeenCalledOnce()
+  })
+})
+
+describe('useSubscription StrictMode', () => {
+  it('leaves exactly one live subscriber for a factory source', () => {
+    let live = 0
+    let created = 0
+    const factory = () => {
+      created++
+      const { subscribe, notify } = createSubscription()
+      let value = 0
+      const handle = createReadableSubscription(
+        () => value,
+        (cb, opts) => {
+          live++
+          const unsubscribe = subscribe(cb, opts)
+          return () => {
+            live--
+            unsubscribe()
+          }
+        },
+        notify
+      )
+      return {
+        ...handle,
+        set: (next: number) => {
+          value = next
+          notify()
+        },
+      }
+    }
+    // StrictMode may run the factory twice and keep either result.
+    const handles: ReturnType<typeof factory>[] = []
+
+    function Counter() {
+      const value = useSubscription(() => {
+        const handle = factory()
+        handles.push(handle)
+        return handle
+      })
+      return <span data-testid="value">{value}</span>
+    }
+
+    const { unmount } = render(
+      <React.StrictMode>
+        <Counter />
+      </React.StrictMode>
+    )
+    expect(created).toBeGreaterThanOrEqual(1)
+    expect(live).toBe(1)
+
+    act(() => handles.forEach((h) => h.set(3)))
+    expect(screen.getByTestId('value').textContent).toBe('3')
+
+    unmount()
+    expect(live).toBe(0)
   })
 })

@@ -75,5 +75,6 @@ export function createSearchParam(name: string): SearchParam {
 
 - **Call `notify()` after the value changes**, never before. Subscribers read `get()` when they are notified.
 - **Keep `get()` cheap and pure.** Bindings call it on every render. Cache the value if reading it is expensive.
+- **Return immutable snapshots from `get()`.** Return the same reference until the value changes, and a new reference when it does. React's `useSubscription` compares references (`useSyncExternalStore`), so a value mutated in place won't re-render, and a fresh object on every call re-renders in a loop unless `isEqual` treats equal copies as the same.
 - **Guard browser globals.** `get()` can run on the server. Check `typeof window` or `typeof document` and pass `getServer` so the first client render matches the server HTML.
 - **Attach listeners lazily.** Put `addEventListener`, observers and timers in `onFirstSubscribe`, and return the cleanup.

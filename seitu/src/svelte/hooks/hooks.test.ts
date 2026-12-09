@@ -2,12 +2,16 @@ import { get } from 'svelte/store'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as z from 'zod'
 
+import { createDebouncedFn } from '../../core/debounced-fn'
 import { createStore } from '../../core/store'
+import { createThrottledFn } from '../../core/throttled-fn'
 import { createWebStorage } from '../../web/web-storage'
 import { createWebStorageValue } from '../../web/web-storage-value'
 import { useSubscription } from './index'
 
 afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
   window.sessionStorage.clear()
 })
 
@@ -129,5 +133,153 @@ describe('useSubscription cleanup', () => {
 
     dispose()
     expect(unsubscribe).toHaveBeenCalledOnce()
+  })
+})
+
+describe('useSubscription value retention across stop/start', () => {
+  it('should not keep a stale value when the source reverts to its initial value', () => {
+    const store = createStore(0)
+    const value = useSubscription(store)
+
+    store.set(5)
+    expect(get(value)).toBe(5)
+
+    store.set(0)
+    expect(get(value)).toBe(0)
+  })
+
+  it('should resync after change, unsubscribe, revert, resubscribe', () => {
+    const store = createStore(0)
+    const value = useSubscription(store)
+
+    const seen: number[] = []
+    const unsubscribe = value.subscribe((v) => seen.push(v))
+    store.set(5)
+    unsubscribe()
+    expect(seen).toEqual([0, 5])
+
+    store.set(0)
+
+    const seenAgain: number[] = []
+    const unsubscribeAgain = value.subscribe((v) => seenAgain.push(v))
+    expect(seenAgain).toEqual([0])
+
+    store.set(3)
+    expect(seenAgain).toEqual([0, 3])
+    unsubscribeAgain()
+  })
+
+  it('should stay in sync across repeated get() calls', () => {
+    const store = createStore(0)
+    const value = useSubscription(store)
+
+    for (const next of [1, 0, 1, 1, 0, 2, 0]) {
+      store.set(next)
+      expect(get(value)).toBe(next)
+      expect(get(value)).toBe(next)
+    }
+  })
+
+  it('should resync when a selector result returns to its initial value', () => {
+    const store = createStore({ count: 0, name: '' })
+    const count = useSubscription(store, { selector: (v) => v.count })
+
+    store.set({ count: 5, name: 'a' })
+    expect(get(count)).toBe(5)
+
+    store.set({ count: 0, name: 'b' })
+    expect(get(count)).toBe(0)
+  })
+})
+
+describe('useSubscription callable handles', () => {
+  it('should treat a createDebouncedFn handle as a handle, not a factory', () => {
+    vi.useFakeTimers()
+    const fn = vi.fn((n: number) => n * 2)
+    const debounced = createDebouncedFn(fn, 100)
+    const value = useSubscription(debounced)
+
+    expect(fn).not.toHaveBeenCalled()
+    expect(get(value)).toBeUndefined()
+
+    const seen: (number | undefined)[] = []
+    const unsubscribe = value.subscribe((v) => seen.push(v))
+    debounced(4)
+    vi.advanceTimersByTime(100)
+
+    expect(fn).toHaveBeenCalledOnce()
+    expect(seen).toEqual([undefined, 8])
+    unsubscribe()
+  })
+
+  it('should treat a createThrottledFn handle as a handle, not a factory', () => {
+    vi.useFakeTimers()
+    const fn = vi.fn((n: number) => n + 1)
+    const throttled = createThrottledFn(fn, 100)
+    const value = useSubscription(throttled)
+
+    expect(fn).not.toHaveBeenCalled()
+    expect(get(value)).toBeUndefined()
+
+    throttled(1)
+    expect(get(value)).toBe(2)
+    vi.advanceTimersByTime(100)
+  })
+
+  it('should still call a factory that returns a callable handle', () => {
+    const fn = vi.fn((n: number) => n)
+    const value = useSubscription(() => createDebouncedFn(fn, 100))
+    expect(get(value)).toBeUndefined()
+    expect(fn).not.toHaveBeenCalled()
+  })
+})
+
+describe('useSubscription on the server', () => {
+  it('should render getServer() and never subscribe', () => {
+    vi.stubGlobal('window', undefined)
+    const subscribe = vi.fn(() => () => {})
+    const sub = {
+      get: () => 'client',
+      getServer: () => 'server',
+      subscribe,
+      '~': { notify: () => {}, output: null as unknown as string },
+    }
+
+    const value = useSubscription(sub)
+    expect(get(value)).toBe('server')
+    expect(subscribe).not.toHaveBeenCalled()
+  })
+
+  it('should apply the selector to getServer()', () => {
+    vi.stubGlobal('window', undefined)
+    const sub = {
+      get: () => ({ n: 1 }),
+      getServer: () => ({ n: 2 }),
+      subscribe: () => () => {},
+      '~': { notify: () => {}, output: null as unknown as { n: number } },
+    }
+
+    expect(get(useSubscription(sub, { selector: (v) => v.n }))).toBe(2)
+  })
+
+  it('should fall back to get() without getServer', () => {
+    vi.stubGlobal('window', undefined)
+    expect(get(useSubscription(createStore(7)))).toBe(7)
+  })
+})
+
+describe('useSubscription on the client', () => {
+  it('should start from get(), not getServer()', () => {
+    const sub = {
+      get: () => 'client',
+      getServer: () => 'server',
+      subscribe: () => () => {},
+      '~': { notify: () => {}, output: null as unknown as string },
+    }
+
+    const seen: string[] = []
+    const unsubscribe = useSubscription(sub).subscribe((v) => seen.push(v))
+    expect(seen).toEqual(['client'])
+    unsubscribe()
   })
 })

@@ -5,7 +5,14 @@ description: "Subscribe to a reactive value."
 
 ## useSubscription()
 Pass a handle or a getter (reactive:
-re-subscribes when it reads a signal). Returns an `Accessor<R>` (`value()`).
+re-subscribes when it returns a different handle). Returns an
+`Accessor<R>` (`value()`). Signals read inside `selector` re-run the
+selector without re-subscribing.
+
+On the server and during hydration the first value comes from
+`getServer()` (when present), then switches to `get()` after hydration.
+The default `isEqual` is `deepEqual`, so `get()` must return a new
+reference when the value changes (immutable snapshots).
 
 ### Inline subscription
 

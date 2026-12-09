@@ -1,8 +1,17 @@
 import { deepEqual } from 'fast-equals'
 import type { Accessor } from 'solid-js'
-import { createEffect, createMemo, createSignal, onCleanup } from 'solid-js'
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  sharedConfig,
+  untrack,
+} from 'solid-js'
+import { isServer } from 'solid-js/web'
 
 import type { Readable, Subscribable } from '../../core'
+import { isSourceFactory } from '../../internal/resolve-source'
 
 export interface UseSubscriptionOptions<
   S extends Subscribable<any> & Readable<any>,
@@ -14,7 +23,14 @@ export interface UseSubscriptionOptions<
 
 /**
  * Subscribe to a reactive value. Pass a handle or a getter (reactive:
- * re-subscribes when it reads a signal). Returns an `Accessor<R>` (`value()`).
+ * re-subscribes when it returns a different handle). Returns an
+ * `Accessor<R>` (`value()`). Signals read inside `selector` re-run the
+ * selector without re-subscribing.
+ *
+ * On the server and during hydration the first value comes from
+ * `getServer()` (when present), then switches to `get()` after hydration.
+ * The default `isEqual` is `deepEqual`, so `get()` must return a new
+ * reference when the value changes (immutable snapshots).
  *
  * @example Inline subscription
  * ```tsx
@@ -120,26 +136,46 @@ export function useSubscription<
   options?: UseSubscriptionOptions<S, R>
 ): Accessor<R> {
   const { selector, isEqual = deepEqual } = options ?? {}
-  const getSource = (
-    typeof source === 'function' ? source : () => source
-  ) as Accessor<S>
+  // Callable handles (`createDebouncedFn` / `createThrottledFn`) are functions
+  // too; only call `source` when it is a getter, never a handle.
+  const sub: Accessor<S> = isSourceFactory(source)
+    ? createMemo(source)
+    : () => source
 
-  function getSnapshot(sub: S): R {
-    return selector ? selector(sub.get()) : sub.get()
-  }
-
-  const sub = createMemo(getSource)
-  const [state, setState] = createSignal<R>(getSnapshot(sub()), {
-    equals: isEqual,
+  // On the server and while hydrating, start from `getServer()` so the first
+  // client render matches the server HTML; the effect below switches to
+  // `get()` once hydration is done. Plain client renders use `get()` directly.
+  const initial = untrack(() => {
+    const current = sub()
+    return isServer || sharedConfig.context
+      ? current.getServer
+        ? current.getServer()
+        : current.get()
+      : current.get()
+  })
+  const [raw, setRaw] = createSignal<S['~']['output']>(initial, {
+    equals: false,
   })
 
+  // Only `sub()` is tracked here: reading the source and subscribing happen
+  // untracked, so signals read by `get()` never tear down the subscription.
   createEffect(() => {
     const current = sub()
-    const update = () => setState(() => getSnapshot(current))
-
-    update()
-    onCleanup(current.subscribe(update))
+    untrack(() => {
+      const update = () => setRaw(() => current.get())
+      update()
+      onCleanup(current.subscribe(update))
+    })
   })
 
-  return state
+  // The selector runs in its own memo: signals it reads re-select without
+  // resubscribing, and `isEqual` keeps downstream updates to real changes.
+  return createMemo<R>(
+    () => {
+      const value = raw()
+      return selector ? selector(value) : (value as R)
+    },
+    undefined as R,
+    { equals: isEqual }
+  )
 }

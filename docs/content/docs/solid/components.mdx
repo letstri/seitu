@@ -5,6 +5,8 @@ description: "Subscribes to a value and passes an accessor to children (runs onc
 
 ## Subscription()
 Prefer over the primitive when you want a component API.
+Both `value` and `selector` are reactive props: a new `value` handle
+re-subscribes, a new `selector` only re-selects.
 
 ### Basic usage
 

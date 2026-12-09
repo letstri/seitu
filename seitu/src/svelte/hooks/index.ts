@@ -3,6 +3,7 @@ import type { Readable as SvelteReadable } from 'svelte/store'
 import { readable } from 'svelte/store'
 
 import type { Readable, Subscribable } from '../../core'
+import { isSourceFactory } from '../../internal/resolve-source'
 
 export interface UseSubscriptionOptions<
   S extends Subscribable<any> & Readable<any>,
@@ -14,8 +15,22 @@ export interface UseSubscriptionOptions<
 
 /**
  * Subscribe to a reactive value from a Svelte component. Pass a handle or a
- * factory (run once). Returns a Svelte `Readable` (`$value`); it attaches on
- * first subscriber and detaches on last.
+ * factory (run once). Returns a `svelte/store` `Readable` (`$value`); it
+ * attaches on first subscriber and detaches on last. Callable handles
+ * (`createDebouncedFn`, `createThrottledFn`) are treated as handles, not
+ * factories.
+ *
+ * On the server it renders `getServer()` (falling back to `get()`) and never
+ * subscribes. On the client it always starts from `get()`: Svelte has no public
+ * hydration flag. Svelte 5 hydration repairs text, most attributes (`class`,
+ * `href`, `data-*`, ...) and `{#if}` branches that differ from the server HTML,
+ * but keeps the server value for `<img src>`/`srcset` and `{@html}` until the
+ * value next changes. For those, render the server value until `onMount` runs
+ * (see the example below).
+ *
+ * The result is a store, not a rune. In `.svelte.ts`/`.svelte.js` modules or
+ * `$derived`, wrap it with `fromStore()` from `svelte/store` and read
+ * `.current`.
  *
  * @example Inline subscription
  * ```svelte
@@ -73,6 +88,48 @@ export interface UseSubscriptionOptions<
  *
  * <div>{$count}</div>
  * ```
+ *
+ * @example In a rune module (.svelte.ts)
+ * ```ts
+ * import { createStore } from 'seitu'
+ * import { useSubscription } from 'seitu/svelte'
+ * import { fromStore } from 'svelte/store'
+ *
+ * const count = createStore(0)
+ * const value = fromStore(useSubscription(count))
+ *
+ * export const doubled = {
+ *   get current() {
+ *     return value.current * 2
+ *   },
+ * }
+ * ```
+ *
+ * @example Hydration-safe image src
+ * ```svelte
+ * <script lang="ts">
+ *   import { onMount } from 'svelte'
+ *   import { createWebStorageValue } from 'seitu/web'
+ *   import { useSubscription } from 'seitu/svelte'
+ *   import * as z from 'zod'
+ *
+ *   const avatar = createWebStorageValue({
+ *     type: 'localStorage',
+ *     key: 'avatar',
+ *     defaultValue: '/default.png',
+ *     schema: z.string(),
+ *   })
+ *   const value = useSubscription(avatar)
+ *
+ *   // Svelte keeps the server `src` during hydration; switch after mount.
+ *   let mounted = $state(false)
+ *   onMount(() => {
+ *     mounted = true
+ *   })
+ * </script>
+ *
+ * <img alt="" src={mounted ? $value : avatar.getServer()} />
+ * ```
  */
 export function useSubscription<
   S extends Subscribable<any> & Readable<any>,
@@ -82,26 +139,31 @@ export function useSubscription<
   options?: UseSubscriptionOptions<S, R>
 ): SvelteReadable<R> {
   const { selector, isEqual = deepEqual } = options ?? {}
-  const sub = (typeof source === 'function' ? source() : source) as S
+  const sub = isSourceFactory(source) ? source() : source
 
-  function getSnapshot(): R {
-    return selector ? selector(sub.get()) : sub.get()
+  function select(value: S['~']['output']): R {
+    return selector ? selector(value) : value
   }
 
-  const initial = getSnapshot()
+  // Server render: one static value from `getServer()`; never subscribe.
+  if (typeof window === 'undefined') {
+    return readable(select(sub.getServer ? sub.getServer() : sub.get()))
+  }
 
-  return readable(initial, (set) => {
-    let current = initial
+  // Last value handed to Svelte. Svelte's `readable` keeps its value across
+  // stop/start, so this must outlive a single start too.
+  let current = select(sub.get())
 
+  return readable(current, (set) => {
     function refresh(): void {
-      const next = getSnapshot()
+      const next = select(sub.get())
       if (!isEqual(current, next)) {
         current = next
         set(next)
       }
     }
 
-    // Re-read in case the value changed before the first subscriber.
+    // Re-read: the source may have changed while nobody was subscribed.
     refresh()
 
     return sub.subscribe(refresh)
