@@ -3,31 +3,8 @@ title: IndexedDB
 description: "Opens one IndexedDB connection and builds a handle for each store definition (createIndexedDbStorage or createIndexedDbTable)."
 ---
 
-## Constants
-
-<dl>
-<dt><a href="#META_STORE">META_STORE</a></dt>
-<dd><p>Internal store holding the migration level: the highest <code>version</code> whose
-<code>onUpgrade</code> has run. The IndexedDB version itself also moves when stores or
-indexes are added, so it cannot tell whether a migration has run.</p>
-</dd>
-</dl>
-
-## META\_STORE
-Internal store holding the migration level: the highest `version` whose
-`onUpgrade` has run. The IndexedDB version itself also moves when stores or
-indexes are added, so it cannot tell whether a migration has run.
-
-## findPending()
-Why the open connection is not usable as is: a missing store, index or
-meta store, or a migration level below the requested `version`.
-
-## targetLevel()
-The migration level `version` asks for; unset means 1.
-
 ## createIndexedDb()
-Opens one IndexedDB connection and builds a handle for each store definition
-(`createIndexedDbStorage` or `createIndexedDbTable`). Missing stores/indexes
+Missing stores/indexes
 are created automatically; concurrent opens of the same name are serialized.
 
 `version` is your migration level, not the IndexedDB version. Adding a store

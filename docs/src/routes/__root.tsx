@@ -7,40 +7,31 @@ import {
 import { Analytics } from '@vercel/analytics/react'
 import { RootProvider } from 'fumadocs-ui/provider/tanstack'
 
-import appCss from '~/styles/app.css?url'
+import { appDescription, appName, appTagline, siteUrl } from '@/lib/shared'
+
+import appCss from '@/styles/app.css?url'
+
+const title = `${appName} - ${appTagline}`
 
 export const Route = createRootRoute({
   head: () => ({
     meta: [
+      { charSet: 'utf-8' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+      { title },
+      { name: 'description', content: appDescription },
       {
-        charSet: 'utf-8',
-      },
-      {
-        name: 'viewport',
-        content: 'width=device-width, initial-scale=1',
-      },
-      {
-        title: 'Seitu — one contract for every reactive value',
-      },
-      {
-        name: 'description',
+        name: 'keywords',
         content:
-          'Type-safe reactive primitives that share one API: get(), set(), subscribe(). Stores, validated storage, IndexedDB, cookies and browser state for React, Vue, Solid and Svelte — with agent skills in the npm package.',
+          'reactive, store, state, signals, localstorage, indexeddb, cookies, media-query, typescript, react, vue, solid, svelte, type-safe, standard-schema',
       },
+      { property: 'og:title', content: title },
+      { property: 'og:description', content: appDescription },
+      { property: 'og:url', content: siteUrl },
+      { property: 'og:site_name', content: appName },
+      { name: 'twitter:card', content: 'summary_large_image' },
     ],
-    links: [
-      { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
-      {
-        rel: 'preconnect',
-        href: 'https://fonts.gstatic.com',
-        crossOrigin: 'anonymous',
-      },
-      {
-        rel: 'stylesheet',
-        href: 'https://fonts.googleapis.com/css2?family=Geist:wght@400..600&family=Geist+Mono:wght@400..500&display=swap',
-      },
-      { rel: 'stylesheet', href: appCss },
-    ],
+    links: [{ rel: 'stylesheet', href: appCss }],
   }),
   component: RootComponent,
 })
@@ -53,9 +44,9 @@ function RootComponent() {
       </head>
       <body className="flex min-h-screen flex-col">
         <RootProvider>
-          <Analytics />
           <Outlet />
         </RootProvider>
+        <Analytics />
         <Scripts />
       </body>
     </html>

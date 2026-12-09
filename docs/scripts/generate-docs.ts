@@ -102,6 +102,46 @@ function extractJSDocForExportedFunctions(
   return map
 }
 
+/** Turns `/**` into `/*` above top-level declarations that are not exported, so jsdoc2md skips them. */
+function hideInternalJSDoc(code: string, filePath: string): string {
+  const sourceFile = ts.createSourceFile(
+    filePath,
+    code,
+    ts.ScriptTarget.Latest,
+    true
+  )
+  const text = sourceFile.getFullText()
+  const positions: number[] = []
+
+  for (const statement of sourceFile.statements) {
+    const exported = ts
+      .getModifiers(statement as ts.HasModifiers)
+      ?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword)
+    if (
+      exported ||
+      !(
+        ts.isVariableStatement(statement) || ts.isFunctionDeclaration(statement)
+      )
+    ) {
+      continue
+    }
+    for (const range of ts.getLeadingCommentRanges(
+      text,
+      statement.getFullStart()
+    ) ?? []) {
+      if (text.startsWith('/**', range.pos)) {
+        positions.push(range.pos)
+      }
+    }
+  }
+
+  let out = code
+  for (const pos of positions.reverse()) {
+    out = `${out.slice(0, pos + 2)} ${out.slice(pos + 3)}`
+  }
+  return out
+}
+
 const ESCAPE_REGEXP = /[.*+?^${}()|[\]\\]/gu
 
 function injectJSDocIntoJs(
@@ -233,7 +273,7 @@ async function renderSection(
   sourcePath: string
 ): Promise<{ markdown: string; jsdocMap: Map<string, string> } | undefined> {
   const raw = await fs.readFile(sourcePath, 'utf-8')
-  const code = normalizeExampleCaptions(raw)
+  const code = hideInternalJSDoc(normalizeExampleCaptions(raw), sourcePath)
   const jsdocMap = extractJSDocForExportedFunctions(code, sourcePath)
   const js = injectJSDocIntoJs(transpileToJs(code, sourcePath), jsdocMap)
 

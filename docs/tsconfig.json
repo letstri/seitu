@@ -6,12 +6,10 @@
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "paths": {
-      "~/*": ["./src/*"],
-      "fumadocs-mdx:collections/*": ["./.source/*"]
+      "@/*": ["./src/*"]
     },
     "resolveJsonModule": true,
-    "types": ["vite/client"],
-    "allowJs": true,
+    "types": ["vite/client", "mdx"],
     "strict": true,
     "noEmit": true,
     "esModuleInterop": true,

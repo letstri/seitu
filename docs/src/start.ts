@@ -1,23 +1,33 @@
 import { redirect } from '@tanstack/react-router'
-import { createMiddleware, createStart } from '@tanstack/react-start'
-import { rewritePath } from 'fumadocs-core/negotiation'
+import {
+  createCsrfMiddleware,
+  createMiddleware,
+  createStart,
+} from '@tanstack/react-start'
+import { isMarkdownPreferred } from 'fumadocs-core/negotiation'
 
-const { rewrite: rewriteLLM } = rewritePath(
-  '/docs{/*path}.mdx',
-  '/llms.mdx/docs{/*path}'
-)
+import { docsRoute } from '@/lib/shared'
+
+const csrfMiddleware = createCsrfMiddleware({
+  filter: (ctx) => ctx.handlerType === 'serverFn',
+})
 
 const llmMiddleware = createMiddleware().server(({ next, request }) => {
   const url = new URL(request.url)
-  const path = rewriteLLM(url.pathname)
 
-  if (path) {
-    throw redirect({ href: new URL(path, url).href })
+  if (
+    url.pathname.startsWith(docsRoute) &&
+    !/\.(mdx?|txt)$/.test(url.pathname) &&
+    isMarkdownPreferred(request)
+  ) {
+    url.pathname += '.md'
+
+    throw redirect({ href: url.href, headers: { Vary: 'Accept' } })
   }
 
   return next()
 })
 
 export const startInstance = createStart(() => ({
-  requestMiddleware: [llmMiddleware],
+  requestMiddleware: [csrfMiddleware, llmMiddleware],
 }))

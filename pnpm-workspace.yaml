@@ -8,3 +8,9 @@ packages:
 allowBuilds:
   esbuild: false
   sharp: false
+minimumReleaseAgeExclude:
+  - '@fumadocs/base-ui@16.20.1'
+  - fumadocs-core@16.20.1
+  - fumadocs-mdx@16.0.1
+patchedDependencies:
+  '@fumadocs/base-ui@16.20.1': patches/@fumadocs__base-ui@16.20.1.patch

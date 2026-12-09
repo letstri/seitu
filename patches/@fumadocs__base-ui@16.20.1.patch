@@ -1,0 +1,16 @@
+diff --git a/dist/components/sidebar/base.js b/dist/components/sidebar/base.js
+index 98c3e32c051acba038117b3b6b515cd7c25c2314..03ec0dd8ccce32af331964c028ae474fde718c24 100644
+--- a/dist/components/sidebar/base.js
++++ b/dist/components/sidebar/base.js
+@@ -238,8 +238,10 @@ function SidebarFolderTrigger({ children, ...props }) {
+ 			className: cn("ms-auto transition-transform", !open && "-rotate-90 rtl:rotate-90")
+ 		})]
+ 	});
++	const { className, ...rest } = props;
+ 	return /* @__PURE__ */ jsx("div", {
+-		...props,
++		...rest,
++		className: typeof className === "function" ? className({ open, disabled: true }) : className,
+ 		children
+ 	});
+ }

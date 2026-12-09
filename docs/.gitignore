@@ -3,7 +3,6 @@ node_modules
 .DS_Store
 .cache
 .vercel
-.next
 .output
 .nitro
 /build/
@@ -17,3 +16,4 @@ node_modules
 .tanstack
 
 .source
+.next

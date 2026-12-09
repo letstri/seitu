@@ -1,0 +1,9 @@
+```ts
+import { createComputed, createStore } from 'seitu'
+
+export const count = createStore(0)
+export const double = createComputed(count, (n) => n * 2)
+
+count.set((n) => n + 1)
+double.get() // 2
+```
