@@ -10,6 +10,17 @@ Seitu ships agent skills with the npm package. Install them once, then have your
 npx skills add letstri/seitu
 ```
 
+## Why Seitu suits agents
+
+Agents write the most code when there is no utility to reach for: a hand-rolled `useEffect` around `localStorage`, a `matchMedia` listener, a debounce with its own timer. Each one is a fresh chance for a missing cleanup, a hydration mismatch, or an unvalidated value. Seitu replaces that code with small primitives the agent picks instead of writing.
+
+- **One contract to learn.** Every handle has `get()` and `subscribe()`, and writable ones add `set()`. Stores, storage, cookies, IndexedDB, media queries, and scroll state all work the same way, so once an agent knows one primitive it can use any of them.
+- **One binding per framework.** `useSubscription` takes any handle in React, Vue, Solid, and Svelte. Moving a value between frameworks, or between a store and `localStorage`, doesn't change the component code.
+- **Docs that match the installed version.** The skills ship inside the npm package, so the agent reads the API of the version in `node_modules`, not whatever was current when it was trained.
+- **Mistakes fail in the type checker.** Handles are fully typed, and persisted values are checked against a [Standard Schema](https://standardschema.dev). A wrong key, a wrong value type, or a read-only `set()` fails in `tsc`, not in the user's browser.
+- **Edge cases are already handled.** SSR defaults, hydration, cross-tab sync, listener cleanup on the last unsubscribe, and storage blocked in sandboxed iframes live inside the primitive, not in each piece of code the agent generates.
+- **Each skill reference lists common mistakes.** For every primitive, the agent gets a Wrong/Correct list built from real misuse, such as creating handles inside render or forgetting `defaultValue`.
+
 To use files from the **installed package version**, copy `node_modules/seitu/skills/seitu-overview`, `node_modules/seitu/skills/seitu` and `node_modules/seitu/skills/seitu-setup` into your agent's skills directory. The overview covers the shared API and which primitive to choose; `seitu/references/` contains the exact options and examples; `seitu-setup` moves an existing project onto Seitu.
 
 The docs are also machine-readable:
