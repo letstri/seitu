@@ -1,0 +1,116 @@
+---
+title: Effect
+description: Use Effect Schema for validation and connect Seitu primitives to Effect streams. No adapter package needed.
+icon: Plug
+---
+
+Seitu has no Effect-specific entrypoint, and it does not need one. Effect Schema converts to Standard Schema, and any Seitu primitive can become an Effect `Stream` with a few lines of code. These examples use Effect 4.
+
+## Validate with Effect Schema
+
+Every option that accepts `schema` takes a Standard Schema. Wrap an Effect schema in `Schema.toStandardSchemaV1` and pass it in. The value type is inferred from the schema.
+
+```ts twoslash title="settings.ts"
+import { Schema } from 'effect'
+import { createSchemaStore } from 'seitu'
+import { createWebStorageValue } from 'seitu/web'
+
+const Settings = Schema.Struct({
+  theme: Schema.Literals(['light', 'dark']),
+  fontSize: Schema.Finite,
+})
+
+export const settings = createSchemaStore({
+  schema: Schema.toStandardSchemaV1(Settings),
+  defaultValue: { theme: 'light', fontSize: 14 },
+})
+
+export const token = createWebStorageValue({
+  type: 'localStorage',
+  key: 'token',
+  schema: Schema.toStandardSchemaV1(Schema.NullOr(Schema.String)),
+  defaultValue: null,
+})
+
+settings.get().theme
+//             ^?
+```
+
+Seitu validates synchronously. A schema with async transformations returns a `Promise` from `validate`, and Seitu throws. Keep schemas you pass to Seitu synchronous.
+
+## Seitu to Effect: read a primitive as a `Stream`
+
+`Stream.callback` subscribes when the stream starts and unsubscribes when its scope closes. `immediate: true` emits the current value first.
+
+```ts twoslash title="to-stream.ts"
+import { Effect, Queue, Stream } from 'effect'
+import type { Subscribable } from 'seitu'
+
+export function toStream<T>(source: Subscribable<T>): Stream.Stream<T> {
+  return Stream.callback<T>((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() =>
+        source.subscribe((value) => Queue.offerUnsafe(queue, value), {
+          immediate: true,
+        })
+      ),
+      (unsubscribe) => Effect.sync(unsubscribe)
+    )
+  )
+}
+```
+
+The helper accepts any primitive, built-in or [custom](/docs/custom-primitives).
+
+```ts twoslash title="online-log.ts"
+// @filename: to-stream.ts
+import { Effect, Queue, Stream } from 'effect'
+import type { Subscribable } from 'seitu'
+
+export function toStream<T>(source: Subscribable<T>): Stream.Stream<T> {
+  return Stream.callback<T>((queue) =>
+    Effect.acquireRelease(
+      Effect.sync(() =>
+        source.subscribe((value) => Queue.offerUnsafe(queue, value), {
+          immediate: true,
+        })
+      ),
+      (unsubscribe) => Effect.sync(unsubscribe)
+    )
+  )
+}
+// @filename: online-log.ts
+// ---cut---
+import { Effect, Stream } from 'effect'
+import { createIsOnline } from 'seitu/web'
+import { toStream } from './to-stream'
+
+const isOnline = createIsOnline()
+
+const program = toStream(isOnline).pipe(
+  Stream.changes,
+  Stream.runForEach((online) => Effect.log(online ? 'online' : 'offline'))
+)
+
+Effect.runFork(program)
+```
+
+## Effect to Seitu: write a `Stream` into a store
+
+Run the stream and call `set` for every element. Components read the store through the usual framework binding, such as `useSubscription`. Interrupt the fiber to stop.
+
+```ts twoslash title="clock.ts"
+import { Effect, Fiber, Stream } from 'effect'
+import { createStore } from 'seitu'
+
+export const seconds = createStore(0)
+
+const fiber = Effect.runFork(
+  Stream.tick('1 second').pipe(
+    Stream.runForEach(() => Effect.sync(() => seconds.set((n) => n + 1)))
+  )
+)
+
+// Later, when the clock is no longer needed:
+Effect.runFork(Fiber.interrupt(fiber))
+```
