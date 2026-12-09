@@ -73,6 +73,12 @@ One hook/composable works with **any** Seitu primitive.
 | Solid — `useSubscription` primitive, `Subscription` component | [references/solid.md](references/solid.md) |
 | Svelte — `useSubscription` binding | [references/svelte.md](references/svelte.md) |
 
+## Integrations
+
+| Task | Reference |
+|------|-----------|
+| Effect Schema validation, Seitu ↔ Effect `Stream` | [references/effect.md](references/effect.md) |
+
 ## Rules that apply everywhere
 
 - **Create shared primitives at module scope.** For component-local values, pass a factory to the framework binding; do not create a new instance on every render.
