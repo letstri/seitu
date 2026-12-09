@@ -1,6 +1,6 @@
 # createDebounced
 
-Wraps a source subscribable with debounce. Emits the latest value after `wait` ms of inactivity.
+Wraps a source subscribable with debounce. Emits the latest value after `wait` ms of inactivity; skips the emit when the source settled back on the last emitted value (`Object.is`).
 
 ```ts
 import { createStore, createDebounced } from 'seitu'

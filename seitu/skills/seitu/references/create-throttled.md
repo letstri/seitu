@@ -1,6 +1,6 @@
 # createThrottled
 
-Wraps a source subscribable with throttle. Emits at most once every `wait` ms. First update fires immediately, trailing update fires after interval.
+Wraps a source subscribable with throttle. Emits at most once every `wait` ms. First update fires immediately; changes inside the window collapse into one trailing emit, which opens the next window. Emits are skipped when the value is unchanged (`Object.is`).
 
 ```ts
 import { createStore, createThrottled } from 'seitu'
@@ -20,7 +20,10 @@ function createThrottled<T>(source: Readable<T> & Subscribable<T>, wait: number)
 ## Interface
 
 ```ts
-interface Throttled<T> extends Readable<T>, Subscribable<T> {}
+interface Throttled<T> extends Readable<T>, Subscribable<T> {
+  cancel: () => void // drop the pending trailing emit and reset the window
+  flush: () => void  // emit the pending trailing value now; no-op if nothing is pending
+}
 ```
 
 Read-only. Lazy subscription.

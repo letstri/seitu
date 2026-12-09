@@ -10,8 +10,9 @@ export interface Throttled<T> extends Readable<T>, Subscribable<T> {
 
 /**
  * Throttles updates from a source to at most once per `wait` ms (leading, then
- * trailing). Unsubscribed `get()` reads through; subscribed `get()` returns the
- * last emitted value.
+ * trailing). Every emit, trailing included, opens a new `wait` window, and
+ * an emit is skipped when the value is unchanged (`Object.is`). Unsubscribed
+ * `get()` reads through; subscribed `get()` returns the last emitted value.
  *
  * @example
  * ```ts twoslash
@@ -37,28 +38,47 @@ export function createThrottled<T>(
     hasTrailing = false
   }
 
+  const emit = () => {
+    const next = source.get()
+    if (Object.is(next, state)) {
+      return false
+    }
+    state = next
+    notify()
+    return true
+  }
+
+  // Each emit opens a window; changes inside it collapse into one trailing
+  // emit, which opens the next window. The window opens before notifying, so
+  // a subscriber that writes back to the source is throttled too.
+  const openWindow = () => {
+    timeoutId = setTimeout(() => {
+      timeoutId = undefined
+      if (hasTrailing) {
+        hasTrailing = false
+        openWindow()
+        if (!emit()) {
+          cancel()
+        }
+      }
+    }, wait)
+  }
+
   const { subscribe, notify } = createSubscription({
     onFirstSubscribe() {
       state = source.get()
       active = true
 
       const unsubscribe = source.subscribe(() => {
-        if (timeoutId) {
+        if (timeoutId !== undefined) {
           hasTrailing = true
           return
         }
 
-        state = source.get()
-        notify()
-
-        timeoutId = setTimeout(() => {
-          timeoutId = undefined
-          if (hasTrailing) {
-            hasTrailing = false
-            state = source.get()
-            notify()
-          }
-        }, wait)
+        openWindow()
+        if (!emit()) {
+          cancel()
+        }
       })
 
       return () => {
@@ -71,13 +91,11 @@ export function createThrottled<T>(
 
   const flush = () => {
     if (!hasTrailing) {
-      cancel()
       return
     }
 
     cancel()
-    state = source.get()
-    notify()
+    emit()
   }
 
   const get = (): T => (active ? state : source.get())

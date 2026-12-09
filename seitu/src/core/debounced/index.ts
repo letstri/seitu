@@ -10,7 +10,8 @@ export interface Debounced<T> extends Readable<T>, Subscribable<T> {
 
 /**
  * Debounces updates from a source. Unsubscribed `get()` reads through;
- * subscribed `get()` returns the last emitted value.
+ * subscribed `get()` returns the last emitted value. No emit when the source
+ * settles back on the last emitted value (`Object.is`).
  *
  * @example
  * ```ts twoslash
@@ -35,6 +36,15 @@ export function createDebounced<T>(
     timeoutId = undefined
   }
 
+  // Skip the notify when the source settled back on the emitted value.
+  const emit = () => {
+    const next = source.get()
+    if (!Object.is(next, state)) {
+      state = next
+      notify()
+    }
+  }
+
   const { subscribe, notify } = createSubscription({
     onFirstSubscribe() {
       state = source.get()
@@ -44,8 +54,7 @@ export function createDebounced<T>(
         clearTimeout(timeoutId)
         timeoutId = setTimeout(() => {
           timeoutId = undefined
-          state = source.get()
-          notify()
+          emit()
         }, wait)
       })
 
@@ -63,8 +72,7 @@ export function createDebounced<T>(
     }
 
     cancel()
-    state = source.get()
-    notify()
+    emit()
   }
 
   const get = () => (active ? state : source.get())

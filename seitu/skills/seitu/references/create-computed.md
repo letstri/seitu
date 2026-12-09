@@ -2,6 +2,8 @@
 
 Derived read-only subscription from one or many sources. Lazy — only subscribes to sources when it has its own subscribers. Subscribers are notified only when the derived value changes (`Object.is`), so selecting a field from a large store does not wake them on unrelated changes.
 
+`transform` is memoized on source values (`Object.is`). `getServer` exists when any source has one (e.g. a `seitu/web` handle); sources without it read `get()`, and the result is memoized so SSR and hydration share one reference. While subscribed, a throwing `transform` rethrows from the source's `set()` after the value is stored — keep `transform` total.
+
 ## Single source
 
 ```ts

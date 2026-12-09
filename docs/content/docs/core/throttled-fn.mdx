@@ -5,7 +5,9 @@ description: "Throttled callable that is also a subscribable."
 
 ## createThrottledFn()
 First call fires immediately;
-later calls within `wait` batch into one trailing call.
+later calls within `wait` batch into one trailing call, which opens the next
+window — so `fn` runs at most once per `wait` ms. A call made from inside
+`fn` (or a subscriber) becomes the trailing call.
 
 ```ts twoslash
 import { createThrottledFn } from 'seitu'

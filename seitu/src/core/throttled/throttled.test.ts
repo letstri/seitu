@@ -71,14 +71,77 @@ describe('createThrottled', () => {
     expect(callback).toHaveBeenCalledTimes(2)
     expect(callback).toHaveBeenCalledWith(2)
 
+    // The trailing emit opened a new window, so 3 and 4 collapse into it.
     store.set(3)
-    expect(callback).toHaveBeenCalledTimes(3)
-    expect(callback).toHaveBeenCalledWith(3)
-
     store.set(4)
+    expect(callback).toHaveBeenCalledTimes(2)
     vi.advanceTimersByTime(50)
+    expect(callback).toHaveBeenCalledTimes(3)
+    expect(callback).toHaveBeenLastCalledWith(4)
+
+    // Quiet window elapses with nothing pending; the next change leads.
+    vi.advanceTimersByTime(50)
+    store.set(5)
     expect(callback).toHaveBeenCalledTimes(4)
-    expect(callback).toHaveBeenCalledWith(4)
+    expect(callback).toHaveBeenLastCalledWith(5)
+  })
+
+  it('never emits twice within one window after a trailing emit', () => {
+    const store = createStore(0)
+    const throttled = createThrottled(store, 100)
+    const times: number[] = []
+    const start = Date.now()
+    throttled.subscribe(() => times.push(Date.now() - start))
+
+    store.set(1)
+    vi.advanceTimersByTime(50)
+    store.set(2)
+    vi.advanceTimersByTime(51)
+    store.set(3)
+    vi.advanceTimersByTime(200)
+
+    expect(times).toEqual([0, 100, 200])
+  })
+
+  it('throttles a subscriber that writes back to the source', () => {
+    const store = createStore(0)
+    const throttled = createThrottled(store, 100)
+    const callback = vi.fn((value: number) => {
+      if (value < 50) {
+        store.set(value + 1)
+      }
+    })
+    throttled.subscribe(callback)
+
+    store.set(1)
+    expect(callback).toHaveBeenCalledOnce()
+    vi.advanceTimersByTime(100)
+    expect(callback).toHaveBeenCalledTimes(2)
+  })
+
+  it('skips the trailing emit when the source settled on the emitted value', () => {
+    const store = createStore(0)
+    const throttled = createThrottled(store, 100)
+    const callback = vi.fn()
+    throttled.subscribe(callback)
+
+    store.set(1)
+    store.set(2)
+    store.set(1)
+    vi.advanceTimersByTime(100)
+    expect(callback).toHaveBeenCalledOnce()
+  })
+
+  it('flush is a no-op when nothing is pending and keeps the window', () => {
+    const store = createStore(0)
+    const throttled = createThrottled(store, 100)
+    const callback = vi.fn()
+    throttled.subscribe(callback)
+
+    store.set(1)
+    throttled.flush()
+    store.set(2)
+    expect(callback).toHaveBeenCalledOnce()
   })
 
   it('supports immediate subscribe option', () => {

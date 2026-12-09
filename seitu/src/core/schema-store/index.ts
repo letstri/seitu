@@ -8,8 +8,12 @@ import { validateSchema } from '../../internal/validate'
 import type { Readable, Subscribable, Writable } from '../subscription'
 import { createReadableSubscription, createSubscription } from '../subscription'
 
-export interface SchemaStore<O>
-  extends Subscribable<O>, Readable<O>, Writable<O, O> {}
+/**
+ * `set` takes the schema's input type and `get` returns its output type. They
+ * differ only for transforming schemas (`z.string().transform(Number)`).
+ */
+export interface SchemaStore<O, I = O>
+  extends Subscribable<O>, Readable<O>, Writable<I, O> {}
 
 export interface SchemaStoreOptions<S extends StandardSchemaV1<unknown>> {
   schema: S
@@ -23,6 +27,10 @@ export interface SchemaStoreOptions<S extends StandardSchemaV1<unknown>> {
 /**
  * Reactive store validated on read. Invalid values fall back to `defaultValue`.
  * Validation is memoized on the raw state reference.
+ *
+ * `set()` stores the raw input; `get()` returns the validated output. An
+ * updater receives the current *output*, and its result is validated again —
+ * with a transforming schema, return an input value, not the previous output.
  *
  * @example
  * ```ts twoslash
@@ -40,8 +48,10 @@ export interface SchemaStoreOptions<S extends StandardSchemaV1<unknown>> {
  */
 export function createSchemaStore<S extends StandardSchemaV1<unknown>>(
   options: SchemaStoreOptions<S>
-): SchemaStore<ValidationSchemaOutput<S>> {
-  type Updater = (prev: ValidationSchemaOutput<S>) => ValidationSchemaOutput<S>
+): SchemaStore<ValidationSchemaOutput<S>, StandardSchemaV1.InferInput<S>> {
+  type Updater = (
+    prev: ValidationSchemaOutput<S>
+  ) => StandardSchemaV1.InferInput<S>
 
   let state: unknown = options.defaultValue
   const { subscribe, notify } = createSubscription()
@@ -53,7 +63,7 @@ export function createSchemaStore<S extends StandardSchemaV1<unknown>>(
   const get = (): ValidationSchemaOutput<S> => {
     const raw = state
 
-    if (raw === lastInput) {
+    if (Object.is(raw, lastInput)) {
       return lastOutput
     }
 
@@ -72,7 +82,7 @@ export function createSchemaStore<S extends StandardSchemaV1<unknown>>(
     set: (value) => {
       const next =
         typeof value === 'function' ? (value as Updater)(get()) : value
-      if (next === state) {
+      if (Object.is(next, state)) {
         return
       }
       state = next

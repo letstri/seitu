@@ -7,6 +7,10 @@ description: "Reactive store validated on read."
 Invalid values fall back to `defaultValue`.
 Validation is memoized on the raw state reference.
 
+`set()` stores the raw input; `get()` returns the validated output. An
+updater receives the current *output*, and its result is validated again —
+with a transforming schema, return an input value, not the previous output.
+
 ```ts twoslash
 import { createSchemaStore } from 'seitu'
 import * as z from 'zod'

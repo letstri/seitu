@@ -297,3 +297,29 @@ describe('createSchemaStore memoization', () => {
     expect(validate).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('createSchemaStore with transforming schemas', () => {
+  it('set() takes the schema input and get() returns the output', () => {
+    const store = createSchemaStore({
+      schema: z.string().transform(Number),
+      defaultValue: 0,
+    })
+
+    store.set('5')
+    expect(store.get()).toBe(5)
+
+    // @ts-expect-error set() takes the schema input (string), not the output
+    store.set(6)
+  })
+
+  it('updater receives the output and returns an input', () => {
+    const store = createSchemaStore({
+      schema: z.string().transform(Number),
+      defaultValue: 0,
+    })
+
+    store.set('1')
+    store.set((prev) => String(prev + 1))
+    expect(store.get()).toBe(2)
+  })
+})

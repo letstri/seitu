@@ -5,7 +5,8 @@ description: "Debounces updates from a source."
 
 ## createDebounced()
 Unsubscribed `get()` reads through;
-subscribed `get()` returns the last emitted value.
+subscribed `get()` returns the last emitted value. No emit when the source
+settles back on the last emitted value (`Object.is`).
 
 ```ts twoslash
 import { createStore, createDebounced } from 'seitu'

@@ -245,3 +245,36 @@ describe('createComputed memoization', () => {
     expect(callback).toHaveBeenCalledExactlyOnceWith(1)
   })
 })
+
+describe('createComputed edge cases', () => {
+  it('keeps get() stable when a source holds NaN', () => {
+    const source = createStore(Number.NaN)
+    const transform = vi.fn((value: number) => ({ value }))
+    const computed = createComputed(source, transform)
+
+    expect(computed.get()).toBe(computed.get())
+    expect(transform).toHaveBeenCalledOnce()
+  })
+
+  it('has getServer when any source has one, reading get() for the rest', () => {
+    const plain = createStore(1)
+    const web = { ...createStore(2), getServer: () => 10 }
+    const computed = createComputed([plain, web], ([a, b]) => a + b)
+
+    expect(computed.getServer?.()).toBe(11)
+    expect(computed.get()).toBe(3)
+  })
+
+  it('has no getServer when no source has one', () => {
+    const computed = createComputed(createStore(1), (v) => v)
+    expect(computed.getServer).toBeUndefined()
+  })
+
+  it('memoizes getServer so SSR and hydration share a reference', () => {
+    const web = { ...createStore(2), getServer: () => 0 }
+    const computed = createComputed(web, (value) => ({ value }))
+
+    expect(computed.getServer!()).toBe(computed.getServer!())
+    expect(computed.getServer!()).toEqual({ value: 0 })
+  })
+})
